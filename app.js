@@ -190,17 +190,18 @@ function order(to) {
     const att = attachments(), title = h("input", { placeholder: "업무 제목" }), goal = h("textarea", { rows: 5, placeholder: "상세 내용" });
     const radio = (name, value, label, pic, on) => h("label.pick", null, h("input", { type: "radio", name, value, checked: !!on }), pic, label);
     const val = (el) => el.querySelector(":checked")?.value || "";
-    const target = h("div.picks.apps", { role: "radiogroup", "aria-label": "대상" }, S.repos.map((r) => radio("target", `repo:${r.id}`, r.name)), radio("target", "all", "전체"), radio("target", "new", "새 앱"));
+    const target = h("div.picks.apps", { role: "radiogroup", "aria-label": "대상" }, store.apps().map((r) => radio("target", `repo:${r.id}`, r.name)), radio("target", "all", "전체"), radio("target", "new", "새 앱"));
     const who = h("div.picks", { role: "radiogroup", "aria-label": "담당 직원", onchange: () => draw() }, radio("who", "*", "전 직원", h("span.face.all", { style: { width: "40px", height: "40px" } }, "모두")), S.employees.map((e) => radio("who", e.id, e.name, face(e.id, 40), e.id === to)));
-    const repo = h("select", { onchange: () => draw() }, h("option", { value: "" }, "수정 없음"), S.repos.map((r) => h("option", { value: r.id }, r.name)));
+    const repo = h("select", { onchange: () => draw() }, h("option", { value: "" }, "수정 없음"), store.apps().map((r) => h("option", { value: r.id }, r.name)));
     const up = h("select", null, [["", "올리지 않음"], ["files", "파일만. TestFlight와 Play 번들 보관함까지"], ["draft", "심사 준비. 스토어 초안까지, 제출은 하지 않음"]].map(([v, t]) => h("option", { value: v }, t)));
-    const repoField = field("코드 수정 대상 저장소", repo), upField = field("스토어 업로드", up), seg = h("div"), note = h("small");
+    const pair = h("small", null, "iOS와 Android에 업무를 하나씩 보냅니다."), repoField = field("코드 수정 대상 저장소", h("div", null, repo, pair)), upField = field("스토어 업로드", up), seg = h("div"), note = h("small");
     const part1 = h("div.field", null, h("span", null, "대상"), target), part2 = h("div.form", null, h("div.field", null, h("span", null, "담당 직원"), who), repoField, upField);
     const draw = () => {
       seg.replaceChildren(tabs([[false, "비서에게 배분 요청"], [true, "직원 직접 지시"]], direct, (v) => { direct = v; draw(); }));
       note.textContent = direct ? "고른 직원에게 바로 시킵니다." : "비서가 일을 나눠 맞는 직원에게 주고, 다 끝나면 정리해 드립니다.";
       part1.hidden = direct; part2.hidden = !direct;
       repoField.hidden = !S.employees.find((e) => e.id === val(who))?.toolsets?.includes("write");
+      pair.hidden = !repo.value.includes(",");
       upField.hidden = val(who) !== "director" || repoField.hidden || !repo.value;
     };
     const form = h("div.form", null, seg, note, part1, part2, field("제목", title), field("상세 내용", goal), h("div.row", null, att.button, h("small.grow", null, "그림, 텍스트, PDF. 붙여 넣거나 끌어다 놓아도 됩니다.")), att.files, act("전송", "", async () => {
@@ -216,8 +217,12 @@ function order(to) {
       } else {
         const list = w === "*" ? S.employees.map((e) => e.id) : [w], files = await api.upload(idOf(list[0]), att.items);
         const rp = repoField.hidden ? null : repo.value || null, mode = !rp ? "general" : upField.hidden || !up.value ? "code" : up.value === "draft" ? "upload_prepare" : "upload";
-        for (const e of list) await put("tasks", { id: idOf(e), employee_id: e, title: t, body: goal.value, source: "owner", status: "queued", repo: rp, mode, ...(files.length ? { attachments: files } : {}) });
-        next = list.length > 1 ? "work/solo" : `task/${idOf(w)}`;
+        // 짝 앱은 저장소마다 업무를 하나씩 준다. 업무 하나는 저장소 하나에서만 일한다. 첫 업무는 첨부 폴더를 만든 번호를 그대로 쓴다.
+        const sides = rp?.split(",") || [null], label = (s) => S.repos.find((r) => r.id === s)?.name || s;
+        for (const e of list) for (const [i, s] of sides.entries()) await put("tasks", { id: idOf(i ? `${e}#${s}` : e), employee_id: e, title: sides.length > 1 ? `${label(s)}: ${t}` : t,
+          body: sides.length > 1 ? `${goal.value}\n\n짝 앱 ${sides.filter((x) => x !== s).map(label).join(", ")}에도 같은 업무가 따로 나갔습니다. 두 앱의 동작을 맞춰 주세요.` : goal.value,
+          source: "owner", status: "queued", repo: s, mode, ...(files.length ? { attachments: files } : {}) });
+        next = list.length * sides.length > 1 ? "work/solo" : `task/${idOf(w)}`;
       }
       close(); toast("지시했습니다."); await store.reload(); go(next);
     }));
@@ -505,7 +510,7 @@ function meetingView(box, id) {
 function callMeeting() {
   sheet("회의 소집", (close) => {
     const title = h("input"), agenda = h("textarea", { rows: 4 }), rounds = h("select", null, [1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, `${n}라운드`)));
-    const target = h("select", null, h("option", { value: "" }, "골라 주세요"), S.repos.map((r) => h("option", { value: `repo:${r.id}` }, r.name)), h("option", { value: "all" }, "모든 앱"), h("option", { value: "new" }, "새 앱"));
+    const target = h("select", null, h("option", { value: "" }, "골라 주세요"), store.apps().map((r) => h("option", { value: `repo:${r.id}` }, r.name)), h("option", { value: "all" }, "모든 앱"), h("option", { value: "new" }, "새 앱"));
     const boxes = S.employees.map((e) => h("label.pick", null, h("input", { type: "checkbox", value: e.id }), face(e.id, 40), e.name)), chair = h("select");
     const picked = () => boxes.map((b) => b.firstChild).filter((i) => i.checked).map((i) => i.value);
     const sync = () => { const p = picked(), keep = p.includes(chair.value) ? chair.value : p.includes("secretary") ? "secretary" : p[0]; chair.replaceChildren(...p.map((i) => h("option", { value: i, selected: i === keep }, person(i)))); };

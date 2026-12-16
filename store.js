@@ -2,6 +2,15 @@
 import * as api from "./api.js";
 import { dayKey } from "./ui.js";
 
+/**
+ * 고르는 칸에 보일 앱 목록. iOS와 Android 저장소가 따로인 앱은 늘 같이 고치므로 한 칸으로 묶는다. 앱 Repo.apps와 같다.
+ * 두 플랫폼에 같은 이름의 폴더로 있으면 한 앱이다. 묶은 칸의 id는 저장소id를 쉼표로 이은 것이고 서버도 그렇게 읽는다.
+ */
+export const apps = () => {
+  const by = new Map();
+  for (const r of S.repos) { const k = r.path?.split("/").pop() || r.id; by.set(k, [...(by.get(k) || []), r]); }
+  return [...by].map(([name, rs]) => (rs.length > 1 ? { ...rs[0], id: rs.map((r) => r.id).join(","), name } : rs[0]));
+};
 export const S = { employees: [], tasks: [], meetings: [], approvals: [], projects: [], requests: [], usage: [], settings: null, beat: null, repos: [], error: "", ready: false, loginNeeded: false };
 const seen = {}, LIMIT = { tasks: 80, meetings: 40, approvals: 60, projects: 40, requests: 60 };
 const listeners = new Set();
@@ -27,7 +36,7 @@ async function load() {
     const p = await api.rpc("hq_poll", args);
     S.employees = p.employees; S.beat = p.heartbeat; S.usage = p.usage; S.settings = p.settings;
     for (const n of Object.keys(LIMIT)) merge(n, p[n]);
-    if (!S.repos.length) S.repos = await api.select("repos", "select=id,name,testflight_only&order=sort.asc");
+    if (!S.repos.length) S.repos = await api.select("repos", "select=id,name,path,testflight_only&order=sort.asc");
     S.loginNeeded = paused() && ((await api.select("settings", "select=pause_reason&id=eq.1"))[0]?.pause_reason || "").startsWith("login: ");
     S.error = ""; S.ready = true;
   } catch (e) { S.error = e.message; }

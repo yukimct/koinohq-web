@@ -2,15 +2,14 @@
 import * as api from "./api.js";
 import { h, when, dayKey, dayText, panel, empty, tabs, act, sheet, confirmSheet, field, toast } from "./ui.js";
 
-const FALLBACK = 1400;   // 환율을 못 받았을 때. 앱 HQMoney와 같은 값
-let rate = 0;
-const krw = (u) => u * (rate || FALLBACK);
+// 원 금액은 DB가 번 날과 결제일의 환율로 세어 krw로 준다. 여기서는 바꾸지 않고 받은 값을 보인다.
 const won = (k) => { const n = Math.round(k); return `${n < 0 ? "-" : ""}${Math.abs(n).toLocaleString("en-US")}원`; };
 const usd = (u, d) => `${u < 0 ? "-" : ""}$${Math.abs(u).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
 const sign = (v, s) => (v < 0 ? "-" : "+") + s;
-const income = (u) => h("span.money", null, h("b", null, won(krw(u))), h("small", null, usd(u, 6)));
-const cost = (u) => h("span.money", null, h("b", null, won(krw(u))), h("small", null, usd(u, 2)));
-const SOURCE = { admob: "AdMob 광고", admob_detail: "광고 상세", appstore: "App Store 판매", play: "Google Play 판매" };
+const income = (r) => h("span.money", null, h("b", null, won(r.krw)), h("small", null, usd(r.usd, 6)));
+const cost = (f) => h("span.money", null, h("b", null, won(f.krw_month)), h("small", null, usd(f.usd_month, 2)));
+const ZERO = { usd: 0, krw: 0 };
+const SOURCE = { admob: "AdMob 광고", admob_detail: "광고 상세", appstore: "App Store 판매", play: "Google Play 판매", fx: "환율" };
 const src = (s) => SOURCE[s] || s;
 
 // 재무는 서버가 하루 한 번 모은다. 이 창을 연 동안은 받은 것을 다시 쓴다.
@@ -22,7 +21,7 @@ async function get(name, args, force) {
   cache.set(k, d);
   return d;
 }
-export const clear = () => { cache.clear(); rate = 0; };
+export const clear = () => cache.clear();
 
 const first = (d = new Date(), n = 0) => new Date(d.getFullYear(), d.getMonth() + n, 1);
 const back = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d; };
@@ -30,14 +29,14 @@ const back = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d
 const line = (title, sub, value, onclick) => h(onclick ? "button.line" : "div.line", onclick ? { type: "button", onclick } : null,
   h("span.grow", null, h("b", null, title), sub && h("small", null, sub)), value);
 
-/** 막대 그림. 올리거나 누르면 값이 보인다. rows: [이름, 짧은 이름, 달러] */
+/** 막대 그림. 올리거나 누르면 값이 보인다. rows: [이름, 짧은 이름, { usd, krw }] */
 function bars(rows, step, pick) {
-  const max = Math.max(...rows.map((r) => krw(r[2])), 1), tip = h("div.tip", null, "막대를 누르면 그 기간의 수입이 보입니다.");
+  const max = Math.max(...rows.map((r) => r[2].krw), 1), tip = h("div.tip", null, "막대를 누르면 그 기간의 수입이 보입니다.");
   return h("div", null, h("div.axis", null, `가장 높은 값 ${won(max)}`),
     h("div.bars", null, rows.map(([name, short, v], i) => {
-      const show = () => { tip.textContent = `${name} ${won(krw(v))} · ${usd(v, 6)}`; };
-      return h("button.bar", { type: "button", "aria-label": `${name} ${won(krw(v))}`, onmouseenter: show, onfocus: show, onclick: () => { show(); pick?.(i); } },
-        h("i", { style: { height: `${Math.max(v > 0 ? 2 : 0, krw(v) / max * 100)}%` } }), h("span", null, i % step === 0 ? short : ""));
+      const show = () => { tip.textContent = `${name} ${won(v.krw)} · ${usd(v.usd, 6)}`; };
+      return h("button.bar", { type: "button", "aria-label": `${name} ${won(v.krw)}`, onmouseenter: show, onfocus: show, onclick: () => { show(); pick?.(i); } },
+        h("i", { style: { height: `${Math.max(v.krw > 0 ? 2 : 0, v.krw / max * 100)}%` } }), h("span", null, i % step === 0 ? short : ""));
     })), tip);
 }
 
@@ -53,8 +52,6 @@ export function mount(root, nav) {
     bar.className = "row between";
     if (!force) box.replaceChildren(h("p.soft", null, "불러오는 중입니다."));
     try {
-      // 환율은 손익표 응답에만 있다. 어느 칸을 먼저 열어도 같은 환율로 센다.
-      if (!rate) rate = (await get("finance_month", { month: dayKey(first()) })).krw_per_usd || 0;
       const out = mode === "month" ? await pnl(force) : mode === "ads" ? await ads(force) : await series(force);
       if (mine === turn) box.replaceChildren(...out.filter(Boolean));
     } catch (e) {
@@ -64,11 +61,10 @@ export function mount(root, nav) {
 
   async function pnl(force) {
     const d = await get("finance_month", { month: dayKey(month) }, force);
-    rate = d.krw_per_usd || rate;
-    const rev = d.by_source.reduce((a, r) => a + r.usd, 0), fixed = d.fixed?.fixed || [], out = fixed.reduce((a, r) => a + r.usd_month, 0);
+    const add = (rows, k) => rows.reduce((a, r) => a + r[k], 0), fixed = d.fixed?.fixed || [], rev = add(d.by_source, "usd"), out = add(fixed, "usd_month");
     // 원으로 반올림한 뒤 뺀다. 그래야 화면의 세 숫자가 1원도 어긋나지 않는다.
-    const r = Math.round(krw(rev)), c = Math.round(krw(out)), left = r - c;
-    const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate(), by = new Map(d.by_day.map((x) => [Number(x.day.slice(8)), x.usd]));
+    const r = Math.round(add(d.by_source, "krw")), c = Math.round(add(fixed, "krw_month")), left = r - c;
+    const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate(), by = new Map(d.by_day.map((x) => [Number(x.day.slice(8)), x]));
     const isNow = dayKey(month) === dayKey(first()), m = month.getMonth() + 1;
     return [
       h("div.row.between.panel", null, h("button.btn.ghost", { type: "button", "aria-label": "지난달", onclick: () => { month = first(month, -1); draw(); } }, "‹"),
@@ -79,18 +75,18 @@ export function mount(root, nav) {
           h("div.cols.tight", null, h("div", null, h("small", null, "수입"), h("div.mid.work", null, sign(r, won(r))), h("small", null, `+${usd(rev, 6)}`)),
             h("div", null, h("small", null, "고정 비용"), h("div.mid.alert", null, `-${won(c)}`), h("small", null, `-${usd(out, 2)}`))),
           h("small", null, "Claude 구독 안에서 쓴 양은 비용에 넣지 않았습니다")),
-        panel("일별 수익", bars(Array.from({ length: days }, (_, i) => [`${m}월 ${i + 1}일`, String(i + 1), by.get(i + 1) || 0]), 5))),
+        panel("일별 수익", bars(Array.from({ length: days }, (_, i) => [`${m}월 ${i + 1}일`, String(i + 1), by.get(i + 1) || ZERO]), 5))),
       h("div.cols", null,
         panel("수익원별", ["admob", "appstore", "play"].map((s) => {
-          const v = d.by_source.find((x) => x.source === s)?.usd || 0;
-          return h("div", null, line(src(s), null, income(v)), h("div.meter", null, h("i", { style: { width: `${rev > 0 ? v / rev * 100 : 0}%` } })));
+          const v = d.by_source.find((x) => x.source === s) || ZERO;
+          return h("div", null, line(src(s), null, income(v)), h("div.meter", null, h("i", { style: { width: `${rev > 0 ? v.usd / rev * 100 : 0}%` } })));
         })),
-        panel("앱별 수익", d.by_app.length ? d.by_app.map((a) => line(a.app, [src(a.source), a.platform].filter(Boolean).join(" · "), income(a.usd))) : h("p.soft", null, "해당 월 수익 없음"))),
+        panel("앱별 수익", d.by_app.length ? d.by_app.map((a) => line(a.app, [src(a.source), a.platform].filter(Boolean).join(" · "), income(a))) : h("p.soft", null, "해당 월 수익 없음"))),
       panel(null, h("div.row.between", null, h("h3", null, "이번 달 비용"), h("button.btn.ghost", { type: "button", onclick: () => costs(d.fixed?.all || fixed, () => { cache.clear(); draw(true); }) }, "편집")),
-        fixed.map((f) => line(f.name, [original(f), f.bill_day && `${f.bill_day}일 결제`, spanText(f), f.note].filter(Boolean).join(" · "), cost(f.usd_month)))),
-      h("div.notes", null, h("p", null, `이번 달 직원 Claude 사용량은 추정 ${won(krw(d.usage_usd))} · ${usd(d.usage_usd, 2)}입니다. 구독료에 포함되어 고정비에 합산하지 않았습니다.`),
+        fixed.map((f) => line(f.name, [original(f), f.bill_day && `${f.bill_day}일 결제`, spanText(f), f.note].filter(Boolean).join(" · "), cost(f)))),
+      h("div.notes", null, h("p", null, `이번 달 직원 Claude 사용량은 추정 ${won(d.usage_krw)} · ${usd(d.usage_usd, 2)}입니다. 구독료에 포함되어 고정비에 합산하지 않았습니다.`),
         h("p", null, "AdMob은 추정 수익, 스토어 판매는 공개 환율로 바꾼 추정치입니다. 실제 지급액과 다릅니다."),
-        h("p", null, rate ? `1달러를 ${won(rate)}으로 계산했습니다.` : `환율을 아직 받지 못해 1달러를 ${won(FALLBACK)}으로 계산했습니다.`),
+        h("p", null, "수입은 번 날, 고정 비용은 결제일의 환율로 계산해 지난 금액은 바뀌지 않습니다.", d.fx?.low ? ` 이 달 환율은 1달러에 ${won(d.fx.low)}에서 ${won(d.fx.high)} 사이입니다.` : ""),
         d.synced_at && h("p", null, `마지막으로 받은 때 ${when(d.synced_at)}`),
         Object.entries(d.fixed?.errors || {}).map(([k, v]) => h("p.alert", null, `${src(k)} 받기 실패: ${v}`)))];
   }
@@ -100,24 +96,24 @@ export function mount(root, nav) {
     const rows = await get("finance_series", { grain, n, today: dayKey() }, force);
     const name = (s) => { const [y, m, d] = s.split("-").map(Number); return grain === "day" ? `${m}월 ${d}일` : grain === "week" ? `${m}월 ${d}일 주` : `${y}년 ${m}월`; };
     const short = (s) => { const [, m, d] = s.split("-").map(Number); return grain === "day" ? String(d) : grain === "week" ? `${m}/${d}` : `${m}월`; };
-    const total = rows.reduce((a, r) => a + r.total, 0);
+    const both = (r) => ({ usd: r.total, krw: r.total_krw }), total = rows.map(both).reduce((a, r) => ({ usd: a.usd + r.usd, krw: a.krw + r.krw }), ZERO);
     const list = h("div");
     const show = (i) => {
       const r = rows[i];
-      list.replaceChildren(panel(name(r.start), r.apps.length ? r.apps.map((a) => line(a.app, [src(a.source), a.platform].filter(Boolean).join(" · "), income(a.usd))) : h("p.soft", null, "이 기간에는 수입이 없습니다."),
+      list.replaceChildren(panel(name(r.start), r.apps.length ? r.apps.map((a) => line(a.app, [src(a.source), a.platform].filter(Boolean).join(" · "), income(a))) : h("p.soft", null, "이 기간에는 수입이 없습니다."),
         grain === "month" && act("이 달 손익표 보기", "ghost", () => { const [y, m] = r.start.split("-").map(Number); month = new Date(y, m - 1, 1); mode = "month"; return draw(); })));
     };
     if (rows.length) show(rows.length - 1);
-    return [panel({ day: "최근 30일", week: "최근 12주", month: "최근 12달" }[grain], h("div.big.work", null, won(krw(total))), h("small", null, usd(total, 6)),
-      bars(rows.map((r) => [name(r.start), short(r.start), r.total]), grain === "day" ? 5 : grain === "week" ? 2 : 1, show)), list,
-      panel("기간별", [...rows].reverse().map((r) => line(name(r.start), null, income(r.total), () => show(rows.indexOf(r)))))];
+    return [panel({ day: "최근 30일", week: "최근 12주", month: "최근 12달" }[grain], h("div.big.work", null, won(total.krw)), h("small", null, usd(total.usd, 6)),
+      bars(rows.map((r) => [name(r.start), short(r.start), both(r)]), grain === "day" ? 5 : grain === "week" ? 2 : 1, show)), list,
+      panel("기간별", [...rows].reverse().map((r) => line(name(r.start), null, income(both(r)), () => show(rows.indexOf(r)))))];
   }
 
   // ---- 광고 상세 ----
   const region = new Intl.DisplayNames(["ko"], { type: "region" });
   const country = (c) => { if (c === "ZZ") return "알 수 없는 나라"; try { return region.of(c); } catch { return c; } };
   const FORMAT = { banner: "배너", rewarded: "보상형", rewarded_interstitial: "보상형 전면", interstitial: "전면", app_open: "앱 열기", native: "네이티브" };
-  const sum = (rows) => rows.reduce((a, r) => { for (const k of ["usd", "requests", "matched", "impressions", "clicks"]) a[k] += r[k]; return a; }, { usd: 0, requests: 0, matched: 0, impressions: 0, clicks: 0 });
+  const sum = (rows) => rows.reduce((a, r) => { for (const k of ["usd", "krw", "requests", "matched", "impressions", "clicks"]) a[k] += r[k]; return a; }, { ...ZERO, requests: 0, matched: 0, impressions: 0, clicks: 0 });
   const match = (t) => {
     // 요청이 10번보다 적으면 한두 번에 크게 흔들려 낮다고 짚지 않는다.
     const r = t.requests ? t.matched / t.requests : null;
@@ -128,10 +124,10 @@ export function mount(root, nav) {
     for (const r of rows) { const k = key(r); g.set(k, [...(g.get(k) || []), r]); }
     return [...g].map(([id, rs]) => ({ id, rows: rs, t: sum(rs) })).sort((a, b) => b.t.usd - a.t.usd || b.t.requests - a.t.requests);
   };
-  const total = (title, t) => panel(title, h("div.big.work", null, won(krw(t.usd))), h("small", null, usd(t.usd, 6)),
+  const total = (title, t) => panel(title, h("div.big.work", null, won(t.krw)), h("small", null, usd(t.usd, 6)),
     h("div.figs", null, [["요청", t.requests.toLocaleString()], ["일치율", match(t)], ["노출", t.impressions.toLocaleString()], ["클릭", t.clicks.toLocaleString()]].map(([a, b]) => h("div", null, h("small", null, a), h("b", null, b)))),
-    t.impressions > 0 && h("small", null, `노출 1,000회당 ${won(krw(t.usd / t.impressions * 1000))} · ${usd(t.usd / t.impressions * 1000, 2)}`));
-  const groups = (title, gs, name, sub, go) => panel(title, gs.map((g) => line(name(g), [sub(g), ", 일치율 ", match(g.t)], income(g.t.usd), go && (() => { pick = go(g); draw(); }))));
+    t.impressions > 0 && h("small", null, `노출 1,000회당 ${won(t.krw / t.impressions * 1000)} · ${usd(t.usd / t.impressions * 1000, 2)}`));
+  const groups = (title, gs, name, sub, go) => panel(title, gs.map((g) => line(name(g), [sub(g), ", 일치율 ", match(g.t)], income(g.t), go && (() => { pick = go(g); draw(); }))));
 
   async function ads(force) {
     const now = new Date(), [a, b] = { 1: [back(1), back(1)], 7: [back(6), now], 30: [back(29), now], this: [first(), now], last: [first(now, -1), new Date(now.getFullYear(), now.getMonth(), 0)] }[period];
@@ -175,7 +171,7 @@ function costs(rows, saved) {
     const isOn = (f) => ["active", "stopping", "upcoming"].includes(costState(f));
     const row = (f) => {
       const s = costState(f);
-      return h("div.panel", null, line(f.name, [original(f), f.bill_day && `${f.bill_day}일 결제`, spanText(f)].filter(Boolean).join(" · "), cost(f.usd_month), () => costForm(f, done)),
+      return h("div.panel", null, line(f.name, [original(f), f.bill_day && `${f.bill_day}일 결제`, spanText(f)].filter(Boolean).join(" · "), cost(f), () => costForm(f, done)),
         h("div.row.between", null, h("div.row", null,
           s === "active" && act("중지", "ghost", () => dateForm(f, true, done)),
           s === "stopping" && act("중지 취소", "ghost", async () => { await one(f.id, { ended_on: null }); done("중지를 취소했습니다."); }),
