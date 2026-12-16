@@ -108,9 +108,11 @@ export function tabs(items, value, pick) {
 let toastTimer;
 export function toast(text, bad) {
   let t = document.querySelector(".toast");
-  if (!t) document.body.append(t = h("div.toast", { role: "status" }));
-  t.textContent = text; t.classList.toggle("bad", !!bad); t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 7000 : 3000);
+  if (!t) document.body.append(t = h("div.toast", { role: "status", popover: "manual" }));
+  t.textContent = text; t.classList.toggle("bad", !!bad); 
+  // 열린 창보다 위에 뜨게 맨 위 층에 다시 올린다.
+  if (t.hidePopover) { if (t.matches(":popover-open")) t.hidePopover(); t.showPopover(); } else t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (t.hidePopover) t.hidePopover(); else t.hidden = true; }, bad ? 7000 : 3000);
 }
 /** 단추를 누른 동안 다시 못 누르게 하고, 실패하면 까닭을 띄운다. */
 export function act(label, cls, run) {

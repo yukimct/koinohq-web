@@ -91,7 +91,9 @@ function route() {
   for (const a of nav.children) a.toggleAttribute("aria-current", a.dataset.k === (PARENT[key] || key));
   const box = h(`div.view.v-${key}`);
   main.replaceChildren(box); main.scrollTop = 0; window.scrollTo(0, 0);
-  leave = VIEWS[key](box, id) || (() => {});
+  // 그리다 오류가 나면 빈 화면으로 두지 않는다. http로 열린 창에서 대화가 통째로 비었다(2026-12-16).
+  try { leave = VIEWS[key](box, id) || (() => {}); }
+  catch (e) { box.replaceChildren(empty("화면을 열지 못했습니다", `새로 고침해 주세요. ${e.message}`)); }
 }
 window.addEventListener("hashchange", route);
 
@@ -115,7 +117,7 @@ function every(wait, run) {
 function office(box) {
   const canvas = h("canvas", { role: "img", "aria-label": "사무실. 직원을 누르면 하는 일이 보입니다." }), floor = h("div.floor", null, canvas), list = h("div.staff");
   const size = h("button.btn.ghost", { type: "button", onclick: () => { o.big = !o.big; floor.classList.toggle("big", o.big); size.textContent = o.big ? "전체 보기" : "크게 보기"; } }, "크게 보기");
-  box.append(head("사무실", size), h("div.officegrid", null, floor, list));
+  box.append(head("사무실", h("a.btn.ghost", { href: "#chat" }, "비서와 대화"), act("업무 지시", "", () => order()), size), h("div.officegrid", null, floor, list));
   const o = new Office(canvas, (id) => go(`staff/${id}`));
   return live(() => {
     o.sync(S.employees);
@@ -125,15 +127,17 @@ function office(box) {
 
 function staffView(box, id) {
   const top = h("div"), feed = h("div.feed"), jobs = h("div");
-  box.append(back("office", "사무실"), top, h("div.cols", null, panel("한 일", feed), panel("최근 업무", jobs)));
+  const talk = id === "secretary" ? null : staffTalk(id);
+  box.append(back("office", "사무실"), top, talk ? talk.el : h("a.btn", { href: "#chat" }, "비서와 대화"), h("div.cols", null, panel("한 일", feed), panel("최근 업무", jobs)));
   const off = live(() => {
     const e = S.employees.find((x) => x.id === id);
     if (!e) { fill(top, S.ready ? empty("없는 직원입니다") : ""); return; }
-    fill(top, h("div.panel.row", null, face(id, 56), h("div.grow", null, h("h1", null, e.name), h("small", null, e.role), e.current_text && h("p", null, plain(e.current_text))), chip(store.staffState(e), e.status)));
+    fill(top, h("div.panel.row", null, face(id, 56), h("div.grow", null, h("h1", null, e.name), h("small", null, e.role), e.current_text && h("p", null, plain(e.current_text))), chip(store.staffState(e), e.status), act("업무 지시", "", () => order(id))));
+    talk?.draw();
     keyed(jobs, S.tasks.filter((t) => t.employee_id === id).slice(0, 15).map(taskRow));
   });
   const stop = every(6000, activity(feed, `employee_id=eq.${encodeURIComponent(id)}`));
-  return () => { off(); stop(); };
+  return () => { off(); stop(); talk?.stop(); };
 }
 
 /** 활동을 이어 받는다. 처음에는 마지막 60줄, 그 뒤로는 새 줄만. 최근 것이 위다. */
@@ -148,40 +152,132 @@ function activity(feed, filter) {
   };
 }
 
+// ---- 첨부 고르기 ----
+/** 단추, 붙여 넣기, 끌어다 놓기로 받는다. 올리는 것은 보낼 때 한다. */
+function attachments() {
+  const files = h("div.files"), a = { items: [], files };
+  const draw = () => files.replaceChildren(...a.items.map((i) => h("button.chip.soft", { type: "button", "aria-label": `${i.name} 빼기`, onclick: () => { a.items = a.items.filter((x) => x !== i); draw(); } }, `${i.name} ×`)));
+  const add = async (fs) => {
+    for (const f of fs) {
+      if (a.items.length >= api.FILE_COUNT) { toast(`첨부는 한 번에 ${api.FILE_COUNT}개까지 올릴 수 있습니다.`, true); break; }
+      try { a.items.push(await api.prepare(f)); } catch (e) { toast(e.message, true); }
+    }
+    draw();
+  };
+  const pick = h("input", { type: "file", multiple: true, accept: "image/*,.txt,.pdf", hidden: true, onchange: () => { add([...pick.files]); pick.value = ""; } });
+  a.button = h("div", null, h("button.btn.ghost", { type: "button", onclick: () => pick.click() }, "첨부"), pick);
+  a.clear = () => { a.items = []; draw(); };
+  a.accept = (text, zone) => {
+    text.addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); add(f); } });
+    zone.addEventListener("dragover", (e) => e.preventDefault());
+    zone.addEventListener("drop", (e) => { e.preventDefault(); add([...e.dataTransfer.files]); });
+  };
+  return a;
+}
+
+// ---- 업무 지시 ----
+/** 앱 DispatchSheet와 같은 창. 비서에게 맡기면 일감이 되고, 직원을 고르면 그 직원의 업무가 된다. */
+function order(to) {
+  // 업무 번호를 먼저 정한다. 응답을 못 받아 다시 보내도 같은 업무가 둘 생기지 않는다.
+  const ids = {}, idOf = (k) => (ids[k] ??= crypto.randomUUID()), placed = new Set();
+  const put = async (table, row) => {
+    if (placed.has(row.id)) return;
+    try { await api.insert(table, row); } catch (e) { if (e.code !== 409 || !e.message.includes("23505")) throw e; }
+    placed.add(row.id);
+  };
+  sheet("업무 지시", (close) => {
+    let direct = !!to;
+    const att = attachments(), title = h("input", { placeholder: "업무 제목" }), goal = h("textarea", { rows: 5, placeholder: "상세 내용" });
+    const radio = (name, value, label, pic, on) => h("label.pick", null, h("input", { type: "radio", name, value, checked: !!on }), pic, label);
+    const val = (el) => el.querySelector(":checked")?.value || "";
+    const target = h("div.picks.apps", { role: "radiogroup", "aria-label": "대상" }, S.repos.map((r) => radio("target", `repo:${r.id}`, r.name)), radio("target", "all", "전체"), radio("target", "new", "새 앱"));
+    const who = h("div.picks", { role: "radiogroup", "aria-label": "담당 직원", onchange: () => draw() }, radio("who", "*", "전 직원", h("span.face.all", { style: { width: "40px", height: "40px" } }, "모두")), S.employees.map((e) => radio("who", e.id, e.name, face(e.id, 40), e.id === to)));
+    const repo = h("select", { onchange: () => draw() }, h("option", { value: "" }, "수정 없음"), S.repos.map((r) => h("option", { value: r.id }, r.name)));
+    const up = h("select", null, [["", "올리지 않음"], ["files", "파일만. TestFlight와 Play 번들 보관함까지"], ["draft", "심사 준비. 스토어 초안까지, 제출은 하지 않음"]].map(([v, t]) => h("option", { value: v }, t)));
+    const repoField = field("코드 수정 대상 저장소", repo), upField = field("스토어 업로드", up), seg = h("div"), note = h("small");
+    const part1 = h("div.field", null, h("span", null, "대상"), target), part2 = h("div.form", null, h("div.field", null, h("span", null, "담당 직원"), who), repoField, upField);
+    const draw = () => {
+      seg.replaceChildren(tabs([[false, "비서에게 배분 요청"], [true, "직원 직접 지시"]], direct, (v) => { direct = v; draw(); }));
+      note.textContent = direct ? "고른 직원에게 바로 시킵니다." : "비서가 일을 나눠 맞는 직원에게 주고, 다 끝나면 정리해 드립니다.";
+      part1.hidden = direct; part2.hidden = !direct;
+      repoField.hidden = !S.employees.find((e) => e.id === val(who))?.toolsets?.includes("write");
+      upField.hidden = val(who) !== "director" || repoField.hidden || !repo.value;
+    };
+    const form = h("div.form", null, seg, note, part1, part2, field("제목", title), field("상세 내용", goal), h("div.row", null, att.button, h("small.grow", null, "그림, 텍스트, PDF. 붙여 넣거나 끌어다 놓아도 됩니다.")), att.files, act("전송", "", async () => {
+      const t = title.value.trim(), w = val(who);
+      if (!direct && !val(target)) throw new Error("대상을 골라 주세요.");
+      if (direct && !w) throw new Error("담당 직원을 골라 주세요.");
+      if (!t) throw new Error("제목을 적어 주세요.");
+      let next;
+      if (!direct) {
+        const id = idOf("project");
+        await put("projects", { id, title: t, goal: goal.value, upload: "", target: val(target), attachments: await api.upload(id, att.items) });
+        next = `project/${id}`;
+      } else {
+        const list = w === "*" ? S.employees.map((e) => e.id) : [w], files = await api.upload(idOf(list[0]), att.items);
+        const rp = repoField.hidden ? null : repo.value || null, mode = !rp ? "general" : upField.hidden || !up.value ? "code" : up.value === "draft" ? "upload_prepare" : "upload";
+        for (const e of list) await put("tasks", { id: idOf(e), employee_id: e, title: t, body: goal.value, source: "owner", status: "queued", repo: rp, mode, ...(files.length ? { attachments: files } : {}) });
+        next = list.length > 1 ? "work/solo" : `task/${idOf(w)}`;
+      }
+      close(); toast("지시했습니다."); await store.reload(); go(next);
+    }));
+    att.accept(goal, form); draw();
+    return form;
+  });
+}
+
+/** 직원 한 명과의 대화. 일하는 중이면 하던 업무에 추가 지시로 들어가고, 아니면 짧게 답한다. */
+function staffTalk(id) {
+  let lines = [], loaded = false;
+  const list = h("div.talk"), scroll = h("div.talkbox.small", null, list), text = h("textarea", { rows: 1 });
+  const busy = () => S.employees.find((e) => e.id === id)?.status === "working";
+  const Q = `select=id,role,text,created_at&employee_id=eq.${encodeURIComponent(id)}&approval_id=is.null`;
+  const draw = () => {
+    text.placeholder = busy() ? "추가 지시" : "질문"; text.setAttribute("aria-label", text.placeholder);
+    if (!loaded) return;
+    const low = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120, rows = lines.map((l) => [l.id, "", () => bubble(l, id)]);
+    if (!rows.length) rows.push(["none", busy(), () => h("p.soft", null, busy() ? "일하는 중입니다. 보내는 말은 하던 업무에 추가 지시로 들어갑니다." : "묻고 싶은 것을 보내면 짧게 답합니다.")]);
+    if (lines.at(-1)?.role === "owner" && !busy()) rows.push(["wait", store.alive(), () => h("p.soft", null, store.alive() ? "확인하는 중입니다." : "맥이 꺼져 있거나 쉬고 있습니다. 맥이 켜지면 답합니다.")]);
+    keyed(list, rows);
+    if (low) scroll.scrollTop = scroll.scrollHeight;
+  };
+  const stop = every(5000, async () => {
+    const got = loaded ? await api.select("employee_chat", `${Q}&id=gt.${lines.at(-1)?.id || 0}&order=id.asc&limit=100`) : (await api.select("employee_chat", `${Q}&order=id.desc&limit=30`)).reverse();
+    loaded = true; lines.push(...got.filter((g) => g.id > (lines.at(-1)?.id || 0))); draw();
+  });
+  const send = act("전송", "", async () => {
+    const t = text.value.trim();
+    if (!t) return;
+    await api.insert("employee_chat", { employee_id: id, role: "owner", text: t });
+    text.value = ""; stop.now(); text.focus();
+  });
+  enterSends(text, () => send.click());
+  return { el: panel("대화", scroll, h("div.composer", null, h("div.row", null, text, send))), draw, stop };
+}
+/** 컴퓨터에서는 Enter로 보내고 Shift+Enter로 줄을 바꾼다. 한글을 조합하는 중의 Enter는 보내지 않는다. */
+const enterSends = (text, send) => text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover:hover)").matches) { e.preventDefault(); send(); } });
+
 // ---- 대화 ----
 const PAGE = 40;
 function chat(box) {
-  let lines = [], older = false, loaded = false, items = [], folder = crypto.randomUUID(), sending = false;
-  const list = h("div.talk"), more = h("div"), wait = h("div.waiting"), scroll = h("div.talkbox", null, more, list, wait), strip2 = h("a.linkbar", { href: "#approvals" }), files = h("div.files");
+  let lines = [], older = false, loaded = false, folder = crypto.randomUUID(), sending = false;
+  const att = attachments(), list = h("div.talk"), more = h("div"), wait = h("div.waiting"), scroll = h("div.talkbox", null, more, list, wait), strip2 = h("a.linkbar", { href: "#approvals" });
   const text = h("textarea", { rows: 1, placeholder: "비서에게 말하기", "aria-label": "비서에게 말하기" });
-  const pick = h("input", { type: "file", multiple: true, accept: "image/*,.txt,.pdf", hidden: true, onchange: () => { add([...pick.files]); pick.value = ""; } });
   const sendBtn = h("button.btn", { type: "button", onclick: () => send() }, "전송");
-  box.append(scroll, h("div.composer", null, strip2, files, h("div.row", null, h("button.btn.ghost", { type: "button", onclick: () => pick.click() }, "첨부"), pick, text, sendBtn)));
+  box.append(scroll, h("div.composer", null, strip2, att.files, h("div.row", null, att.button, text, sendBtn)));
   const grow = () => { text.style.height = "auto"; text.style.height = `${Math.min(text.scrollHeight + 4, 180)}px`; };
   text.addEventListener("input", grow);
-  // 컴퓨터에서는 Enter로 보내고 Shift+Enter로 줄을 바꾼다. 한글을 조합하는 중의 Enter는 보내지 않는다.
-  text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover:hover)").matches) { e.preventDefault(); send(); } });
-  text.addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); add(f); } });
-  box.addEventListener("dragover", (e) => e.preventDefault());
-  box.addEventListener("drop", (e) => { e.preventDefault(); add([...e.dataTransfer.files]); });
-
-  async function add(fs) {
-    for (const f of fs) {
-      if (items.length >= api.FILE_COUNT) { toast(`첨부는 한 번에 ${api.FILE_COUNT}개까지 올릴 수 있습니다.`, true); break; }
-      try { items.push(await api.prepare(f)); } catch (e) { toast(e.message, true); }
-    }
-    drawFiles();
-  }
-  const drawFiles = () => files.replaceChildren(...items.map((i) => h("button.chip.soft", { type: "button", "aria-label": `${i.name} 빼기`, onclick: () => { items = items.filter((x) => x !== i); drawFiles(); } }, `${i.name} ×`)));
+  enterSends(text, send);
+  att.accept(text, box);
 
   async function send() {
     const t = text.value.trim();
-    if (sending || (!t && !items.length)) return;
+    if (sending || (!t && !att.items.length)) return;
     sending = true; sendBtn.disabled = true;
     try {
-      const paths = await api.upload(folder, items);
+      const paths = await api.upload(folder, att.items);
       await api.insert("employee_chat", { employee_id: "secretary", role: "owner", text: t || "첨부를 봐 주세요.", attachments: paths });
-      text.value = ""; items = []; folder = crypto.randomUUID(); drawFiles(); grow();
+      text.value = ""; att.clear(); folder = crypto.randomUUID(); grow();
       stop.now();
     } catch (e) { toast(e.message, true); } finally { sending = false; sendBtn.disabled = false; text.focus(); }
   }
@@ -218,11 +314,11 @@ function chat(box) {
   return () => { off(); stop(); };
 }
 
-function bubble(l) {
+function bubble(l, who = "secretary") {
   const p = l.project_id && store.project(l.project_id), time = h("small", null, when(l.created_at));
   if (l.role === "system") return h(p ? "a.progress" : "div.progress", p ? { href: `#project/${p.id}` } : null, plain(l.text), p && " ›", time);
   if (l.role === "owner") return h("div.mine", null, h("div.bubble", null, l.text, l.attachments?.length > 0 && h("small", null, `첨부 ${l.attachments.length}개`)), time);
-  return h("div.theirs", null, face("secretary", 34), h("div", null, h("div.bubble", null, md(l.text), p && h("a.more", { href: `#project/${p.id}` }, "일감 보기 ›")), time));
+  return h("div.theirs", null, face(who, 34), h("div", null, h("div.bubble", null, md(l.text), p && h("a.more", { href: `#project/${p.id}` }, "일감 보기 ›")), time));
 }
 
 // ---- 결재 ----
@@ -301,16 +397,16 @@ const projectRow = (p) => {
   return [p.id, JSON.stringify([p, now, ts.length, d]), () => h(`a.panel.card${mine && !store.isDone(p) ? ".mineturn" : ""}`, { href: `#project/${p.id}` }, h("div.row.between", null, h("b", null, p.title), chip(label, st)),
     h("p", null, now), h("small", null, [p.stage > 0 && !store.isDone(p) && `${p.stage}단계 ${store.STAGE[p.stage]}`, ts.length > 0 && `업무 ${d}/${ts.length}`, when(p.finished_at || p.updated_at)].filter(Boolean).join(" · ")))];
 };
-function work(box) {
-  let tab = "on";
+function work(box, sub) {
+  let tab = sub === "solo" ? "solo" : "on";
   const bar = h("div"), list = h("div.stack");
-  box.append(head("일감", h("a.btn", { href: "#chat" }, "새로 시키기")), bar, list);
+  box.append(head("일감", act("업무 지시", "", () => order())), bar, list);
   const draw = () => {
     const on = S.projects.filter((p) => !store.isDone(p)), off = S.projects.filter(store.isDone), solo = S.tasks.filter((t) => !t.project_id);
     bar.replaceChildren(tabs([["on", `진행 ${on.length}`], ["off", `끝남 ${off.length}`], ["solo", `단독 업무 ${solo.length}`]], tab, (v) => { tab = v; draw(); }));
     const rows = tab === "on" ? on.map(projectRow) : tab === "off" ? off.map(projectRow) : solo.map(taskRow);
     list.classList.toggle("panel", tab === "solo" && rows.length > 0);
-    if (S.ready) keyed(list, rows.length ? rows : [["none", tab, () => empty(tab === "on" ? "진행 중인 일감이 없습니다" : "없습니다", tab === "on" ? "대화에서 비서에게 말씀하시면 일감이 생깁니다." : "")]]);
+    if (S.ready) keyed(list, rows.length ? rows : [["none", tab, () => empty(tab === "on" ? "진행 중인 일감이 없습니다" : "없습니다", tab === "on" ? "오른쪽 위 「업무 지시」로 시키거나 대화에서 비서에게 말씀해 주세요." : "")]]);
   };
   return live(draw);
 }
@@ -427,6 +523,7 @@ function callMeeting() {
 }
 
 // ---- 시작 ----
-if (window.top !== window.self) document.body.textContent = "다른 사이트 안에서는 열 수 없습니다.";
+if (location.protocol === "http:" && !["localhost", "127.0.0.1"].includes(location.hostname)) location.replace(`https://${location.host}${location.pathname}${location.hash}`);
+else if (window.top !== window.self) document.body.textContent = "다른 사이트 안에서는 열 수 없습니다.";
 else if (api.hasLogin()) enter().catch((e) => login(e.code === 0 ? e.message : ""));
 else login();
