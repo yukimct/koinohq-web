@@ -373,8 +373,9 @@ function thread(a) {
 }
 
 function requestCard(r) {
-  const note = area("메모"), [yes, no] = { owner: ["했음", "안 함"], skill: ["넣기", "넣지 않기"] }[r.kind] || ["허락", "거절"];
-  return h("article.panel", null, cardHead(r.employee_id, r.created_at, chip(store.requestName(r), "pending")), md(r.detail), note,
+  const find = r.kind === "finding", note = area(find ? "시킬 때 덧붙일 말" : "메모"), t = find && S.tasks.find((x) => x.id === r.task_id);
+  const [yes, no] = { owner: ["했음", "안 함"], skill: ["넣기", "넣지 않기"], finding: ["시키기", "넘기기"] }[r.kind] || ["허락", "거절"];
+  return h("article.panel", null, cardHead(r.employee_id, r.created_at, chip(store.requestName(r), "pending")), md(r.detail), t && h("a.more", { href: `#task/${t.id}` }, `보고서 보기: ${t.title} ›`), note,
     h("div.row.between", null, act(no, "danger", () => decide("requests", r.id, false, note.value)), act(yes, "", () => decide("requests", r.id, true, note.value))));
 }
 
@@ -384,12 +385,12 @@ function approvals(box) {
   box.append(head("결재"), bar, list);
   const draw = () => {
     const ap = store.pendingApprovals(), rq = store.pendingRequests();
-    const old = [...S.approvals.map((a) => ["승인", "반려", store.actionName(a.action), a]), ...S.requests.map((r) => [r.status === "auto" ? "자동 허락" : r.kind === "owner" ? "했음" : "허락", r.kind === "owner" ? "안 함" : "거절", `요청, ${store.requestName(r)}`, r])]
+    const old = [...S.approvals.map((a) => ["승인", "반려", store.actionName(a.action), a]), ...S.requests.map((r) => { const [y, n] = { owner: ["했음", "안 함"], finding: ["시킴", "넘김"] }[r.kind] || ["허락", "거절"]; return [r.status === "auto" ? "자동 허락" : y, n, r.kind === "finding" ? "직원이 찾은 일" : `요청, ${store.requestName(r)}`, r]; })]
       .filter((x) => x[3].status !== "pending").sort((a, b) => (a[3].updated_at < b[3].updated_at ? 1 : -1));
     bar.replaceChildren(tabs([[false, `대기 ${ap.length + rq.length}`], [true, `처리됨 ${old.length}`]], done, (v) => { done = v; draw(); }));
     const none = (t, s) => [["none", t, () => empty(t, s)]];
     if (!S.ready) return;
-    if (!done) keyed(list, ap.length + rq.length ? [...rq.map((r) => [r.id, r.updated_at, () => requestCard(r)]), ...ap.map((a) => [a.id, a.updated_at, () => approvalCard(a)])] : none("대기 중인 결재가 없습니다", "직원이 허락을 구하거나 사장님 손이 필요한 일이 생기면 여기에 올라옵니다."));
+    if (!done) keyed(list, ap.length + rq.length ? [...rq.map((r) => [r.id, r.updated_at, () => requestCard(r)]), ...ap.map((a) => [a.id, a.updated_at, () => approvalCard(a)])] : none("대기 중인 결재가 없습니다", "직원이 허락을 구하거나, 사장님 손이 필요하거나, 고칠 것을 찾으면 여기에 올라옵니다."));
     else keyed(list, old.length ? old.map(([y, n, t, a]) => [a.id, a.updated_at, () => h("article.panel.cream", null, cardHead(a.employee_id, a.decided_at || a.created_at, h("small", null, t), chip(a.status === "rejected" ? n : y, a.status)), md(a.detail), a.note && h("small", null, `메모: ${a.note}`))]) : none("처리한 결재가 없습니다", "승인하거나 반려한 결재가 여기에 쌓입니다."));
   };
   return live(draw);
@@ -480,7 +481,7 @@ function taskView(box, id) {
 // ---- 회의 ----
 function meetings(box) {
   const list = h("div.stack");
-  box.append(head("회의", act("회의 소집", "", callMeeting)), list);
+  box.append(head("회의", act("회의 소집", "", () => callMeeting())), list);
   return live(() => { if (S.ready) keyed(list, S.meetings.length ? S.meetings.map((m) => [m.id, m.updated_at, () => h("a.panel.card", { href: `#meeting/${m.id}` }, h("div.row.between", null, h("div.faces", null, m.attendees.slice(0, 8).map((i) => face(i, 28))), chip(store.meetingState(m), m.status === "running" ? "meeting" : m.status)),
     h("b", null, m.title), m.summary && h("p.clamp", null, plain(m.summary)), h("small", null, when(m.finished_at || m.created_at)))]) : [["none", "", () => empty("회의가 없습니다", "안건과 참석자를 정해 소집하면 직원들이 의논하고 회의록을 남깁니다.")]]); });
 }
@@ -491,10 +492,12 @@ function meetingView(box, id) {
   box.append(back("meetings", "회의"), top, h("h3", null, "발언 기록"), talk);
   const off = live(() => {
     const m = S.meetings.find((x) => x.id === id);
-    if (!m || sig === m.updated_at) return;
-    sig = m.updated_at;
+    const now = m && [m.updated_at, ...S.meetings.filter((x) => x.parent_id === id).map((x) => x.id)].join();
+    if (!m || sig === now) return;
+    sig = now;
     fill(top, h("div.row.between", null, h("h1", null, m.title), chip(store.meetingState(m), m.status === "running" ? "meeting" : m.status)), h("div.faces", null, m.attendees.map((i) => face(i, 32))), m.agenda && h("div.soft", null, md(m.agenda)),
-      m.summary ? panel("요약", md(m.summary)) : "", ["done", "failed"].includes(m.status) ? fold("회의록 전문", () => { const b = h("div", null, "불러오는 중입니다.");
+      m.summary ? panel("요약", md(m.summary)) : "", h("div", null, [["앞 회의", S.meetings.filter((x) => x.id === m.parent_id)], ["이어진 회의", S.meetings.filter((x) => x.parent_id === id)]].flatMap(([w, l]) => l.map((x) => h("div", null, h("a.more", { href: `#meeting/${x.id}` }, `${w}: ${x.title} ›`))))),
+      m.status === "done" ? followPanel(m) : "", ["done", "failed"].includes(m.status) ? fold("회의록 전문", () => { const b = h("div", null, "불러오는 중입니다.");
         api.select("meetings", `select=minutes&id=eq.${id}`).then((r) => b.replaceChildren(md(r[0]?.minutes || "회의록이 없습니다.")), (e) => { b.textContent = e.message; }); return b; }) : "");
   });
   let rows = [];
@@ -507,21 +510,31 @@ function meetingView(box, id) {
   return () => { off(); stop(); };
 }
 
-function callMeeting() {
-  sheet("회의 소집", (close) => {
-    const title = h("input"), agenda = h("textarea", { rows: 4 }), rounds = h("select", null, [1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, `${n}라운드`)));
+/** 진행자가 남긴 다음 안건을 고르거나 새 안건을 적어 회의를 잇는다. 앱 followPanel과 같다. */
+function followPanel(m) {
+  const items = m.next_agenda || [];
+  return panel("회의 이어가기", h("div.stack", null, h("p.soft", null, items.length ? "다음 안건을 누르면 앞 회의 내용을 들고 이어서 회의합니다." : "남은 안건이 없습니다. 새 안건을 적어 이어갈 수 있습니다."),
+    items.map((n) => h("button.agenda", { type: "button", onclick: () => callMeeting(m, n) }, h("b", null, n.title), h("small", null, n.agenda))),
+    h("div", null, act("다른 안건으로 이어가기", "ghost", () => callMeeting(m)))));
+}
+
+function callMeeting(from, pick) {
+  sheet(from ? "회의 이어가기" : "회의 소집", (close) => {
+    const title = h("input", { value: pick?.title || "" }), agenda = h("textarea", { rows: 4 }, pick?.agenda || ""), rounds = h("select", null, [1, 2, 3].map((n) => h("option", { value: n, selected: n === (from?.rounds || 2) }, `${n}라운드`)));
     const target = h("select", null, h("option", { value: "" }, "골라 주세요"), store.apps().map((r) => h("option", { value: `repo:${r.id}` }, r.name)), h("option", { value: "all" }, "모든 앱"), h("option", { value: "new" }, "새 앱"));
-    const boxes = S.employees.map((e) => h("label.pick", null, h("input", { type: "checkbox", value: e.id }), face(e.id, 40), e.name)), chair = h("select");
+    if (from?.target && [...target.options].some((o) => o.value === from.target)) target.value = from.target;
+    const boxes = S.employees.map((e) => h("label.pick", null, h("input", { type: "checkbox", value: e.id, checked: !!from?.attendees.includes(e.id) }), face(e.id, 40), e.name)), chair = h("select");
     const picked = () => boxes.map((b) => b.firstChild).filter((i) => i.checked).map((i) => i.value);
     const sync = () => { const p = picked(), keep = p.includes(chair.value) ? chair.value : p.includes("secretary") ? "secretary" : p[0]; chair.replaceChildren(...p.map((i) => h("option", { value: i, selected: i === keep }, person(i)))); };
     const all = h("button.btn.ghost", { type: "button", onclick: () => { const on = picked().length < boxes.length; boxes.forEach((b) => { b.firstChild.checked = on; }); sync(); } }, "모두 고르기, 풀기");
     const who = h("div.picks", { onchange: sync }, boxes);
-    return h("div.form", null, field("안건 제목", title), field("상세 내용", agenda), field("대상", target), h("div.row.between", null, h("b", null, "참석자"), all), who, field("진행자", chair), field("발언", rounds, "발언 1회당 예상 비용은 약 0.1달러입니다."), act("소집", "", async () => {
+    if (from) { sync(); if (picked().includes(from.chair)) chair.value = from.chair; }
+    return h("div.form", null, from && h("p.soft", null, `「${from.title}」 회의에 이어집니다. 참석자 모두 앞 회의록과 그 뒤에 끝난 업무를 읽고 시작합니다.`), field("안건 제목", title), field("상세 내용", agenda), field("대상", target), h("div.row.between", null, h("b", null, "참석자"), all), who, field("진행자", chair), field("발언", rounds, "발언 1회당 예상 비용은 약 0.1달러입니다."), act("소집", "", async () => {
       const p = picked();
       if (!title.value.trim()) throw new Error("안건 제목을 적어 주세요.");
       if (!target.value) throw new Error("회의 대상을 골라 주세요.");
       if (!p.length) throw new Error("참석자를 골라 주세요.");
-      await api.insert("meetings", { title: title.value.trim(), agenda: agenda.value.trim(), attendees: p, chair: chair.value, rounds: Number(rounds.value), target: target.value });
+      await api.insert("meetings", { title: title.value.trim(), agenda: agenda.value.trim(), attendees: p, chair: chair.value, rounds: Number(rounds.value), target: target.value, ...(from && { parent_id: from.id }) });
       await store.reload(); close(); toast("소집했습니다.");
     }));
   });

@@ -75,7 +75,7 @@ export const taskState = (t) => ({ queued: "대기", held: "차례 대기", runn
 export const meetingState = (m) => ({ queued: "대기", running: "회의 중", done: "완료", failed: "실패", cancelled: "취소" }[m.status] || m.status);
 export const staffState = (e) => ({ working: "업무 중", meeting: "회의 중", waiting: "결재 대기" }[e.status] || "대기");
 export const actionName = (a) => ({ push: "푸시", prod_db: "운영 DB 쓰기", upload: "앱 업로드", config: "설정 변경", dependency: "새 의존성", question: "질문", store: "스토어 변경" }[a] || "기타");
-export const requestName = (r) => ({ tool: "도구", skill: "스킬" }[r.kind] || "사장님 할 일");
+export const requestName = (r) => ({ tool: "도구", skill: "스킬", finding: "발견" }[r.kind] || "사장님 할 일");
 
 /** 일감이 지금 어디 있고 다음이 무엇인지. 앱 ProjectNow.make와 같은 말이다. */
 export function projectNow(p) {
