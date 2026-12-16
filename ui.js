@@ -40,8 +40,8 @@ export function when(s) {
   return dayKey(d) === dayKey() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
 }
 export function span(ms) {
-  const m = Math.max(0, Math.round(ms / 60000));
-  if (m < 1) return "1분 미만";
+  if (ms < 60000) return `${Math.max(0, Math.floor(ms / 1000))}초`;
+  const m = Math.floor(ms / 60000);
   return m < 60 ? `${m}분` : m < 1440 ? `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ""}` : `${Math.floor(m / 1440)}일 ${Math.floor((m % 1440) / 60)}시간`;
 }
 export function dayText(k) {
@@ -55,8 +55,25 @@ export function inline(text) {
     /^\*\*.+\*\*$/.test(s) ? h("b", null, s.slice(2, -2)) : /^`.+`$/.test(s) ? h("code", null, s.slice(1, -1)) : s);
 }
 export const plain = (s) => (s || "").replace(/[*`#]/g, "").replace(/\s+/g, " ").trim();
+/** 줄바꿈 없이 이어진 긴 글을 번호와 문장 단위로 끊는다. 글자는 바꾸지 않는다. 앱 Reflow와 같은 규칙이다. */
+export function reflow(l) {
+  if (l.length < 140 || /^\s*([|#>]|[-*•]\s|\d+[.)]\s(?!.*\s2\)\s)|\[)/.test(l)) return [l];
+  const pieces = l.replace(/([가-힣][」』)]?[.?!])\s+/g, "$1\n").replace(/\s+(?=\d{1,2}\)\s)/g, "\n").split("\n"), num = /^(\d{1,2})(?:[.)]\s+|\s+(?=\D))(.+)$/;
+  // 1과 2가 차례로 있어야 목록이다. 「10 레벨」 같은 수를 번호로 읽지 않는다.
+  const heads = pieces.map((p) => +(num.exec(p)?.[1] || 0)).filter(Boolean), one = heads.indexOf(1), list = one >= 0 && heads.indexOf(2, one) > 0;
+  const out = [];
+  let next = 1;
+  for (const p of pieces) {
+    const m = list && num.exec(p);
+    if (m && +m[1] === next) out.push(`${next++}. ${m[2]}`);
+    else if (!out.length || out.at(-1).length + p.length > 160 || /^(확인|짐작|할 일|남은 일|정할 것)[^.]{0,12}:/.test(p)) out.push(p);
+    else out[out.length - 1] += ` ${p}`;
+  }
+  return out;
+}
 export function md(text) {
-  const out = h("div.md"), lines = (text || "").split("\n");
+  let code = false;
+  const out = h("div.md"), lines = (text || "").split("\n").flatMap((l) => { if (l.startsWith("```")) code = !code; return code ? [l] : reflow(l); });
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     let m;

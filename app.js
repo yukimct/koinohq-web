@@ -61,8 +61,8 @@ api.setSignedOut(() => { store.reset(); finance.clear(); login("로그인이 끝
 
 // ---- 틀 ----
 const MENU = [["office", "사무실"], ["chat", "대화"], ["work", "일감"], ["meetings", "회의"], ["approvals", "결재"], ["finance", "재무"]];
-const PARENT = { project: "work", task: "work", meeting: "meetings", staff: "office" };
-const VIEWS = { office, chat, work, meetings, approvals, finance: (b) => finance.mount(b), project: projectView, task: taskView, meeting: meetingView, staff: staffView };
+const PARENT = { project: "work", times: "work", task: "work", meeting: "meetings", staff: "office" };
+const VIEWS = { office, chat, work, meetings, approvals, finance: (b) => finance.mount(b), project: projectView, task: taskView, meeting: meetingView, staff: staffView, times: timesView };
 let main, nav, strip, offStore;
 
 function shell() {
@@ -401,12 +401,12 @@ const taskRow = (t) => [t.id, `${t.status}${t.headline}${t.title}`, () => h("a.l
 const projectRow = (p) => {
   const [now, , mine] = store.projectNow(p), ts = S.tasks.filter((t) => t.project_id === p.id), [label, st] = store.projectState(p), d = ts.filter((t) => ["done", "failed"].includes(t.status)).length;
   return [p.id, JSON.stringify([p, now, ts.length, d]), () => h(`a.panel.card${mine && !store.isDone(p) ? ".mineturn" : ""}`, { href: `#project/${p.id}` }, h("div.row.between", null, h("b", null, p.title), chip(label, st)),
-    h("p", null, now), h("small", null, [p.stage > 0 && !store.isDone(p) && `${p.stage}단계 ${store.STAGE[p.stage]}`, ts.length > 0 && `업무 ${d}/${ts.length}`, when(p.finished_at || p.updated_at)].filter(Boolean).join(" · ")))];
+    h("p", null, now), h("small", null, [p.stage > 0 && !store.isDone(p) && `${p.stage}단계 ${store.STAGE[p.stage]}`, ts.length > 0 && !store.isDone(p) && `업무 ${d}/${ts.length}`, when(p.finished_at || p.updated_at), store.isDone(p) && `${span(new Date(p.finished_at || p.updated_at) - new Date(p.created_at))} 걸림`].filter(Boolean).join(" · ")))];
 };
 function work(box, sub) {
   let tab = sub === "solo" ? "solo" : "on";
   const bar = h("div"), list = h("div.stack");
-  box.append(head("일감", act("업무 지시", "", () => order())), bar, list);
+  box.append(head("일감", h("a.btn.ghost", { href: "#times" }, "걸린 시간"), act("업무 지시", "", () => order())), bar, list);
   const draw = () => {
     const on = S.projects.filter((p) => !store.isDone(p)), off = S.projects.filter(store.isDone), solo = S.tasks.filter((t) => !t.project_id);
     bar.replaceChildren(tabs([["on", `진행 ${on.length}`], ["off", `끝남 ${off.length}`], ["solo", `단독 업무 ${solo.length}`]], tab, (v) => { tab = v; draw(); }));
@@ -418,7 +418,7 @@ function work(box, sub) {
 }
 
 function projectView(box, id) {
-  let full = null;
+  let full = null, times = null;
   const top = h("div.stack"), mid = h("div.stack"), end = h("div.stack");
   box.append(back("work", "일감"), top, mid, end);
   const ASK = { resume: ["이어서 진행할까요?", "마지막에 실패한 업무를 다시 하거나, 스토어에 빠진 플랫폼만 다시 올립니다."], close: ["끝난 것으로 닫을까요?", "남은 업무를 멈추고 완료로 옮깁니다."], cancel: ["일감을 취소할까요?", "남은 업무를 멈추고 고친 것을 버립니다. 되돌릴 수 없습니다."] };
@@ -430,31 +430,62 @@ function projectView(box, id) {
   const draw = () => {
     const p = store.project(id) ? { ...full, ...store.project(id) } : full;
     if (!p) { fill(top, S.ready && full === undefined ? empty("없는 일감입니다") : h("p.soft", null, "불러오는 중입니다.")); return; }
-    const [label, st] = store.projectState(p), [now, next, mine] = store.projectNow(p), ts = S.tasks.filter((t) => t.project_id === id).sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+    const [label, st] = store.projectState(p), [now, next, mine] = store.projectNow(p), here = S.tasks.filter((t) => t.project_id === id), seen = new Set(here.map((t) => t.id)), ts = [...here, ...(times?.tasks || []).filter((t) => !seen.has(t.id))].sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
     fill(top, h("div.row.between", null, h("h1", null, p.title), chip(label, st)), p.goal && h("div.soft", null, md(p.goal)),
       h(`section.panel${mine ? ".mineturn" : ""}`, null, h("h3", null, mine ? "지금, 사장님 차례" : "지금"), h("b", null, now), next && h("p.soft", null, `다음. ${next}`), mine && !["stalled", "failed"].includes(p.status) && h("a.more", { href: "#approvals" }, "결재로 가기 ›")));
     const can = (...s) => s.includes(p.status);
     fill(mid, [p.releases?.length > 0 && panel("올린 것", p.releases.map((r) => h("div.line", null, chip(r.ok ? "확인" : "없음", r.ok ? "done" : "failed"), h("span.grow", null, h("b", null, `${r.name || ""} ${r.platform === "ios" ? "iOS" : "Android"} ${r.version || ""}(${r.build || ""})`), r.store && h("small", null, r.store))))),
-      p.summary && panel("결과 요약", md(p.summary)), ts.length > 0 && timeline(p, ts), ts.length > 0 && panel("직원별 업무", ts.map((t) => taskRow(t)[2]())),
+      p.summary && panel("결과 요약", md(p.summary)), ts.length > 0 && timeline(p, ts, times), ts.length > 0 && panel("직원별 업무", ts.map((t) => taskRow(t)[2]())),
       h("div.row", null, can("stalled", "failed") && button(p.status === "failed" ? "다시 시도" : "이어서 진행", "resume", ""), can("stalled", "failed", "uploading") && button("끝난 것으로", "close", "ghost"),
         can("new", "planning", "in_progress", "wrapping", "uploading", "stalled") && button("일감 취소", "cancel", "danger"))]);
     if (p.plan && !end.firstChild) end.append(fold("업무 배분 계획", () => md(p.plan)));
   };
   const off = live(draw), stop = every(15000, async () => {
-    full = (await api.select("projects", `id=eq.${encodeURIComponent(id)}`))[0]; draw();
+    full = (await api.select("projects", `id=eq.${encodeURIComponent(id)}`))[0];
+    // 목록은 최근 업무 80건만 들고 있다. 오래된 일감은 이것으로 채운다. 못 받아도 나머지는 그린다.
+    times = await api.rpc("work_times", { p_id: id }).catch(() => times);
+    draw();
     return !!full && !store.isDone(full);
   });
   return () => { off(); stop(); };
 }
 
-function timeline(p, ts) {
+/** 전체 시간을 셋으로 나눈 막대. 값은 DB 함수 work_times가 계산한다. 단위는 초. */
+const PARTS = [["work", "일한 시간"], ["owner", "결재 기다림"], ["rest", "그 밖의 기다림"]];
+function spanBar(s) {
+  const v = { ...s, rest: Math.max(0, s.total - s.work - s.owner) };
+  return [h("div.sbar", { "aria-hidden": "true" }, PARTS.map(([k]) => h(`i.${k}`, { style: { width: `${v[k] / Math.max(1, s.total) * 100}%` } }))),
+    h("div.sparts", null, PARTS.map(([k, label]) => h("span", null, h("small", null, h(`i.${k}`), label), h("b", null, v[k] ? span(v[k] * 1000) : "없음"))))];
+}
+function timeline(p, ts, times) {
   const at = (s) => new Date(s).getTime(), end = (t) => at(t.finished_at || (store.isDone(t) ? t.updated_at : new Date()));
-  const a = at(p.created_at || ts[0].created_at), b = Math.max(...ts.map(end), p.finished_at ? at(p.finished_at) : 0), w = Math.max(b - a, 60000), pc = (x) => `${Math.max(0, Math.min(100, x / w * 100))}%`;
-  return panel(null, h("div.row.between", null, h("h3", null, "진행 시간표"), h("small", null, `걸린 시간 ${span(b - a)}`)), h("div.trow", null, h("span"), h("div.row.between", null, h("small", null, when(a)), h("small", null, when(b)))),
+  const a = at(p.created_at || ts[0].created_at), closed = store.isDone(p) ? at(p.finished_at || p.updated_at) : Date.now(), b = Math.max(...ts.map(end), closed), w = Math.max(b - a, 1000), pc = (x) => `${Math.max(0, Math.min(100, x / w * 100))}%`;
+  const waits = times?.approvals || [];
+  return panel(null, h("div.row.between", null, h("h3", null, "진행 시간표"), h("b", null, `걸린 시간 ${span(closed - a)}`)), times?.project && spanBar(times.project),
+    h("div.trow", null, h("span"), h("div.row.between", null, h("small", null, when(a)), h("small", null, when(b))), h("span")),
     ts.map((t) => { const m = at(t.created_at), s = t.started_at ? at(t.started_at) : null, e = end(t);
       return h("a.trow", { href: `#task/${t.id}`, title: `${t.title}. ${when(t.created_at)} 지시${s ? `, ${span(s - m)} 기다리고 ${span(e - s)} 일함` : ", 아직 시작 안 함"}` }, h("small.one", null, `${person(t.employee_id)} ${t.title}`),
-        h(`div.track.${tone(t.status)}`, null, h("i.wait", { style: { left: pc(m - a), width: pc((s || e) - m) } }), s && h("i", { style: { left: pc(s - a), width: pc(e - s) } }))); }),
-    h("small", null, "옅은 막대는 기다린 시간, 진한 막대는 일한 시간입니다."));
+        h(`div.track.${tone(t.status)}`, null, h("i.wait", { style: { left: pc(m - a), width: pc((s || e) - m) } }), s && h("i", { style: { left: pc(s - a), width: pc(e - s) } })), h("small.num", null, s ? span(e - s) : "")); }),
+    waits.length > 0 && h("div.trow", null, h("small.one", null, `사장님 결재 ${waits.length}건`), h("div.track.owner", null, waits.map((x) => { const m = at(x.created_at); return h("i", { style: { left: pc(m - a), width: pc((x.decided_at ? at(x.decided_at) : Date.now()) - m) } }); })), h("span")),
+    h("small", null, "옅은 막대는 차례를 기다린 시간, 진한 막대는 일한 시간입니다."));
+}
+
+// ---- 걸린 시간 ----
+function timesView(box) {
+  let d = null, sort = "new";
+  const bar = h("div"), list = h("div.stack");
+  box.append(back("work", "일감"), head("걸린 시간"), bar, list);
+  const draw = () => {
+    bar.replaceChildren(tabs([["new", "최근 차례"], ["long", "오래 걸린 차례"]], sort, (v) => { sort = v; draw(); }));
+    if (!d) { fill(list, h("p.soft", null, "불러오는 중입니다.")); return; }
+    const rows = sort === "new" ? d.projects : [...d.projects].sort((a, b) => b.total - a.total);
+    fill(list, rows.length ? rows.map((s) => h("a.panel.card", { href: `#project/${s.id}` }, h("div.row.between", null, h("b", null, s.title), h("b", null, span(s.total * 1000))),
+      h("small", null, `${when(s.started)}에 시킴, ${store.isDone(s) ? `${when(s.ended)}에 끝남` : "아직 진행 중"}, 업무 ${s.n}건`), spanBar(s))) : empty("아직 일감이 없습니다"),
+    d.staff.length > 0 && panel("직원별 일한 시간", d.staff.map((e) => h("div.line", null, face(e.employee_id, 32), h("span.grow", null, h("b", null, person(e.employee_id)), h("small", null, `한 건 평균 ${span(e.average * 1000)}, 가장 긴 것 ${span(e.longest * 1000)}`)), h("span", null, h("b", null, span(e.total * 1000)), h("small", null, ` ${e.n}건`))))));
+  };
+  draw();
+  api.rpc("work_times", {}).then((r) => { d = r; draw(); }, (e) => fill(list, empty("걸린 시간을 불러오지 못했습니다", e.message)));
+  return () => {};
 }
 
 function taskView(box, id) {
@@ -467,7 +498,7 @@ function taskView(box, id) {
     fill(up, t?.project_id ? back(`project/${t.project_id}`, "일감") : back("work", "일감"));
     if (!t) { fill(top, empty("없는 업무입니다")); return false; }
     fill(top, h("div.row.between", null, h("h1", null, t.title), chip(store.taskState(t), t.status)),
-      h("div.row", null, face(t.employee_id, 32), h("small", null, [person(t.employee_id), `지시 ${when(t.created_at)}`, t.started_at && `시작 ${when(t.started_at)}`, t.finished_at && `끝 ${when(t.finished_at)}`, t.cost_usd > 0 && `$${Number(t.cost_usd).toFixed(2)}`].filter(Boolean).join(" · "))),
+      h("div.row", null, face(t.employee_id, 32), h("small", null, [person(t.employee_id), `지시 ${when(t.created_at)}`, t.started_at && `시작 ${when(t.started_at)}`, t.finished_at && `끝 ${when(t.finished_at)}`, t.started_at && `${span(new Date(t.started_at) - new Date(t.created_at))} 기다림`, t.started_at && t.finished_at && `${span(new Date(t.finished_at) - new Date(t.started_at))} 일함`, t.cost_usd > 0 && `$${Number(t.cost_usd).toFixed(2)}`].filter(Boolean).join(" · "))),
       t.status === "queued" ? act("업무 취소", "danger", () => confirmSheet("업무를 취소할까요?", "대기 중인 업무만 취소됩니다. 되돌릴 수 없습니다.", "업무 취소", "danger", async () => {
         const n = await api.update("tasks", `id=eq.${id}&status=eq.queued`, { status: "cancelled" });
         await store.reload(); stop.now(); toast(n ? "취소했습니다." : "이미 시작된 업무라 취소하지 못했습니다.", !n);
@@ -495,7 +526,7 @@ function meetingView(box, id) {
     const now = m && [m.updated_at, ...S.meetings.filter((x) => x.parent_id === id).map((x) => x.id)].join();
     if (!m || sig === now) return;
     sig = now;
-    fill(top, h("div.row.between", null, h("h1", null, m.title), chip(store.meetingState(m), m.status === "running" ? "meeting" : m.status)), h("div.faces", null, m.attendees.map((i) => face(i, 32))), m.agenda && h("div.soft", null, md(m.agenda)),
+    fill(top, h("div.row.between", null, h("h1", null, m.title), chip(store.meetingState(m), m.status === "running" ? "meeting" : m.status)), h("div.faces", null, m.attendees.map((i) => face(i, 32))), m.started_at && m.finished_at && h("small", null, `${when(m.started_at)}에 시작, ${span(new Date(m.finished_at) - new Date(m.started_at))} 걸림`), m.agenda && h("div.soft", null, md(m.agenda)),
       m.summary ? panel("요약", md(m.summary)) : "", h("div", null, [["앞 회의", S.meetings.filter((x) => x.id === m.parent_id)], ["이어진 회의", S.meetings.filter((x) => x.parent_id === id)]].flatMap(([w, l]) => l.map((x) => h("div", null, h("a.more", { href: `#meeting/${x.id}` }, `${w}: ${x.title} ›`))))),
       m.status === "done" ? followPanel(m) : "", ["done", "failed"].includes(m.status) ? fold("회의록 전문", () => { const b = h("div", null, "불러오는 중입니다.");
         api.select("meetings", `select=minutes&id=eq.${id}`).then((r) => b.replaceChildren(md(r[0]?.minutes || "회의록이 없습니다.")), (e) => { b.textContent = e.message; }); return b; }) : "");
