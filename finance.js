@@ -133,7 +133,7 @@ export function mount(root, nav) {
     const now = new Date(), [a, b] = { 1: [back(1), back(1)], 7: [back(6), now], 30: [back(29), now], this: [first(), now], last: [first(now, -1), new Date(now.getFullYear(), now.getMonth(), 0)] }[period];
     let rows = await get("finance_ads_detail", { a: dayKey(a), b: dayKey(b) }, force);
     const top = tabs([["1", "어제"], ["7", "7일"], ["30", "30일"], ["this", "이번 달"], ["last", "지난달"]], period, (p) => { period = p; draw(); });
-    const foot = h("p.notes", null, "AdMob 추정 수익이며 실제 지급액과 다릅니다. 스토어 판매는 들어 있지 않습니다. 하루 한 번 아침에 새로 받습니다.");
+    const foot = h("p.notes", null, "AdMob 추정 수익이며 실제 지급액과 다릅니다. 스토어 판매는 들어 있지 않습니다. 한 시간마다 새로 받습니다.");
     const unit = (g) => `${FORMAT[g.rows[0].format] || g.rows[0].format} · ${g.rows[0].unit_name}`;
     if (pick) {
       rows = rows.filter((r) => pick.test(r));
