@@ -131,10 +131,19 @@ export function mount(root, nav) {
 
   async function ads(force) {
     const now = new Date(), [a, b] = { 1: [back(1), back(1)], 7: [back(6), now], 30: [back(29), now], this: [first(), now], last: [first(now, -1), new Date(now.getFullYear(), now.getMonth(), 0)] }[period];
-    let rows = await get("finance_ads_detail", { a: dayKey(a), b: dayKey(b) }, force);
+    const range = { a: dayKey(a), b: dayKey(b) };
+    // 결제를 못 받아도 광고는 보인다. 결제 칸에 못 받았다고 적는다.
+    let [rows, sold] = await Promise.all([get("finance_ads_detail", range, force), get("finance_sales_detail", range, force).catch(() => null)]);
     const top = tabs([["1", "어제"], ["7", "7일"], ["30", "30일"], ["this", "이번 달"], ["last", "지난달"]], period, (p) => { period = p; draw(); });
-    const foot = h("p.notes", null, "AdMob 추정 수익이며 실제 지급액과 다릅니다. 스토어 판매는 들어 있지 않습니다. 한 시간마다 새로 받습니다.");
+    const foot = h("p.notes", null, "광고는 AdMob 추정 수익이며 실제 지급액과 다릅니다. 한 시간마다 새로 받습니다.");
     const unit = (g) => `${FORMAT[g.rows[0].format] || g.rows[0].format} · ${g.rows[0].unit_name}`;
+    if (pick?.sale) {
+      const rs = (sold || []).filter((r) => pick.test(r));
+      const backBtn = h("button.btn.ghost", { type: "button", onclick: () => { pick = null; draw(); } }, "‹ 전체로");
+      return [top, backBtn, saleTotal(pick.title, saleSum(rs)),
+        pick.kind === "app" && saleGroups("상품별", saleGroup(rs, (r) => r.sku), (g) => g.rows[0].product, (g) => g.rows[0].sku),
+        saleGroups("나라별", saleGroup(rs, (r) => r.country), (g) => country(g.id), () => ""), h("p.notes", null, SALE_NOTE)];
+    }
     if (pick) {
       rows = rows.filter((r) => pick.test(r));
       const backBtn = h("button.btn.ghost", { type: "button", onclick: () => { pick = null; draw(); } }, "‹ 전체로");
@@ -142,10 +151,35 @@ export function mount(root, nav) {
         pick.kind === "app" && groups("나라별", group(rows, (r) => r.country), (g) => country(g.id), (g) => `요청 ${g.t.requests.toLocaleString()}`),
         groups("광고별", group(rows, (r) => r.app + r.platform + r.ad_unit), (g) => (pick.kind === "app" ? unit(g) : `${g.rows[0].app} ${g.rows[0].platform}`), (g) => (pick.kind === "app" ? `요청 ${g.t.requests.toLocaleString()}` : unit(g))), foot];
     }
-    if (!rows.length) return [top, empty("이 기간에는 광고 기록이 없습니다"), foot];
-    return [top, total("광고 수익 합계", sum(rows)), h("div.cols", null,
+    const adPart = !rows.length ? [empty("이 기간에는 광고 기록이 없습니다"), foot] : [total("광고 수익 합계", sum(rows)), h("div.cols", null,
       groups("나라별", group(rows, (r) => r.country), (g) => country(g.id), (g) => [...new Set(g.rows.map((r) => r.app))].sort().join(", "), (g) => ({ title: country(g.id), kind: "country", test: (r) => r.country === g.id })),
       groups("앱별", group(rows, (r) => `${r.app}\n${r.platform}`), (g) => g.rows[0].app, (g) => g.rows[0].platform, (g) => ({ title: g.id.replace("\n", " "), kind: "app", test: (r) => `${r.app}\n${r.platform}` === g.id }))), foot];
+    return [top, ...adPart, ...salePart(sold)];
+  }
+
+  // ---- 결제 상세 ----
+  const SALE_NOTE = "App Store는 애플 수수료를 뗀 몫이고, Google Play는 구글 수수료를 떼기 전 판매가입니다. 하루 한 번 아침에 새로 받습니다.";
+  const STORE = { appstore: "App Store", play: "Google Play" };
+  const saleSum = (rows) => rows.reduce((a, r) => { for (const k of ["usd", "krw", "units", "refunds"]) a[k] += r[k]; return a; }, { ...ZERO, units: 0, refunds: 0 });
+  const saleGroup = (rows, key) => {
+    const g = new Map();
+    for (const r of rows) { const k = key(r); g.set(k, [...(g.get(k) || []), r]); }
+    return [...g].map(([id, rs]) => ({ id, rows: rs, t: saleSum(rs) })).sort((a, b) => b.t.usd - a.t.usd || b.t.units - a.t.units);
+  };
+  const count = (t) => h(`span${t.refunds > 0 ? ".alert" : ""}`, null, t.refunds > 0 ? `${t.units.toLocaleString()}건 · 환불 ${t.refunds.toLocaleString()}건` : `${t.units.toLocaleString()}건`);
+  const saleTotal = (title, t) => panel(title, h("div.big.work", null, won(t.krw)), h("small", null, usd(t.usd, 6)),
+    h("div.figs", null, [["판 수", t.units.toLocaleString()], ["환불", h(`span${t.refunds > 0 ? ".alert" : ""}`, null, t.refunds.toLocaleString())]].map(([a, b]) => h("div", null, h("small", null, a), h("b", null, b)))));
+  const saleGroups = (title, gs, name, sub, go) => panel(title, gs.map((g) => line(name(g), [sub(g), sub(g) ? ", " : "", count(g.t)], income(g.t), go && (() => { pick = go(g); draw(); }))));
+  const appOf = (r) => `${r.app} ${r.platform}`;
+
+  function salePart(sold) {
+    if (!sold) return [empty("결제를 불러오지 못했습니다")];
+    if (!sold.length) return [panel("결제 수익 합계", h("p.soft", null, "이 기간에는 결제가 없습니다.")), h("p.notes", null, SALE_NOTE)];
+    return [saleTotal("결제 수익 합계", saleSum(sold)), h("div.cols", null,
+      saleGroups("앱별 결제", saleGroup(sold, appOf), (g) => g.id, (g) => STORE[g.rows[0].source] || g.rows[0].source, (g) => ({ sale: true, title: g.id, kind: "app", test: (r) => appOf(r) === g.id })),
+      saleGroups("상품별 결제", saleGroup(sold, (r) => `${appOf(r)}\n${r.sku}`), (g) => g.rows[0].product, (g) => appOf(g.rows[0]), (g) => ({ sale: true, title: g.rows[0].product, kind: "product", test: (r) => `${appOf(r)}\n${r.sku}` === g.id }))),
+      saleGroups("나라별 결제", saleGroup(sold, (r) => r.country), (g) => country(g.id), (g) => [...new Set(g.rows.map((r) => r.app))].sort().join(", ")),
+      h("p.notes", null, SALE_NOTE)];
   }
 
   draw();
