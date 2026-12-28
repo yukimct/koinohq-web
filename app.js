@@ -160,7 +160,12 @@ function editPlayer(p, redraw) {
       h("label.check", null, hidden, "랭킹에서 숨기기"),
       h("label.check", null, banned, "정지. 기록과 미션 보상을 받지 않습니다."),
       field("메모", note),
-      h("div.row.between", null, act("우편 보내기", "ghost", () => { close(); sendMail(p, null); }), h("div.row", null, act("닫기", "ghost", close), act("저장", "", async () => {
+      h("div.row.between", null, h("div.row", null, act("우편 보내기", "ghost", () => { close(); sendMail(p, null); }),
+        // 이메일로 삭제 요청을 받았을 때 쓴다. 방침에 적은 절차다.
+        act("계정 삭제", "danger", () => confirmSheet("계정 삭제", `${p.nickname || "이름 없음"}의 익명 계정과 서버 기록, 받지 않은 우편이 모두 지워집니다. 되돌릴 수 없습니다. 기기의 게임 진행은 그대로입니다.`, "삭제", "danger", async () => {
+          await api.rpc("adm_player_delete", { p_id: p.id });
+          toast("지웠습니다."); close(); redraw();
+        }))), h("div.row", null, act("닫기", "ghost", close), act("저장", "", async () => {
         await api.rpc("adm_player_update", { p_id: p.id, p: { nickname: nick.value, best_stage: Number(best.value) || 0, hidden: hidden.checked, banned: banned.checked, note: note.value } });
         toast("저장했습니다."); close(); redraw();
       }))));
