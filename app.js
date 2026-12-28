@@ -54,8 +54,8 @@ async function out() { await api.signOut(); login(); }
 api.setSignedOut(() => login("로그인이 끝났습니다. 다시 로그인해 주세요."));
 
 // ---- 틀 ----
-const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"]];
-const VIEWS = { overview, players, ranking, missions, mail, rewards };
+const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"], ["ads", "광고"]];
+const VIEWS = { overview, players, ranking, missions, mail, rewards, ads };
 let main, nav;
 
 function shell() {
@@ -270,6 +270,26 @@ function rewards(box) {
           const parts = list.value.split(/[\s,]+/).filter(Boolean).map(Number);
           if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 100000)) throw new Error("보석은 0에서 100000 사이 정수만 씁니다.");
           await api.rpc("adm_rank_config_save", { p: { weekly_rewards: parts, mail_days: Number(days.value), clear_gap_sec: Number(gap.value) } });
+          toast("저장했습니다."); draw();
+        })))));
+  });
+  draw();
+}
+
+// ---- 광고 ----
+// 앱은 켤 때 이 값을 받고 마지막 값을 기기에 남긴다. 이미 켜져 있는 앱은 다음에 켤 때 따른다.
+function ads(box) {
+  const draw = () => load(box, async () => {
+    const c = await api.rpc("adm_rank_config");
+    const banner = h("input", { type: "checkbox", checked: c.ads_banner !== false });
+    const rewarded = h("input", { type: "checkbox", checked: c.ads_rewarded !== false });
+    box.replaceChildren(head("광고"),
+      h("p.notes", null, "앱이 켜질 때 이 값을 받습니다. 이미 켜져 있는 앱은 다음에 켤 때부터 따릅니다. 서버에 못 붙은 앱은 마지막으로 받은 값을 따릅니다."),
+      panel(null, h("div.form", null,
+        h("label.check", null, banner, "띠 광고 켜기. 끄면 화면 위의 띠가 사라집니다."),
+        h("label.check", null, rewarded, "보상형 광고 켜기. 끄면 다시 뽑기, 되살리기, 코어 두 배를 광고 없이 바로 줍니다."),
+        h("div.row.end", null, act("저장", "", async () => {
+          await api.rpc("adm_rank_config_save", { p: { ads_banner: banner.checked, ads_rewarded: rewarded.checked } });
           toast("저장했습니다."); draw();
         })))));
   });
