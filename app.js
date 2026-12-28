@@ -54,8 +54,8 @@ async function out() { await api.signOut(); login(); }
 api.setSignedOut(() => login("로그인이 끝났습니다. 다시 로그인해 주세요."));
 
 // ---- 틀 ----
-const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"]];
-const VIEWS = { overview, players, ranking, missions };
+const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"]];
+const VIEWS = { overview, players, ranking, missions, mail, rewards };
 let main, nav;
 
 function shell() {
@@ -160,35 +160,113 @@ function editPlayer(p, redraw) {
       h("label.check", null, hidden, "랭킹에서 숨기기"),
       h("label.check", null, banned, "정지. 기록과 미션 보상을 받지 않습니다."),
       field("메모", note),
-      h("div.row.end", null, act("닫기", "ghost", close), act("저장", "", async () => {
+      h("div.row.between", null, act("우편 보내기", "ghost", () => { close(); sendMail(p, null); }), h("div.row", null, act("닫기", "ghost", close), act("저장", "", async () => {
         await api.rpc("adm_player_update", { p_id: p.id, p: { nickname: nick.value, best_stage: Number(best.value) || 0, hidden: hidden.checked, banned: banned.checked, note: note.value } });
         toast("저장했습니다."); close(); redraw();
-      })));
+      }))));
   });
 }
 
 // ---- 랭킹 ----
+// 앱과 같은 두 판이다. 전체는 최고 스테이지, 주간은 그 주에 깬 판 수. 주간은 지난 주도 고를 수 있다.
 function ranking(box) {
+  let scope = "week", week = null;
   const draw = () => load(box, async () => {
-    const rows = await api.rpc("adm_ranking", { p_limit: 200 });
-    let rank = 0;
-    box.replaceChildren(head("랭킹", act("새로 고침", "ghost", draw)),
-      h("p.notes", null, "숨김과 정지도 표시를 달아 보입니다. 앱에는 둘 다 안 보이고 순위에서 빠집니다."),
-      rows.length ? h("div.stack.panel", null, rows.map((p) => {
-        const shown = !p.hidden && !p.banned;
-        if (shown) rank++;
-        // 랭킹 줄에는 메모가 없다. 그대로 열면 저장할 때 메모를 지운다. 한 명을 새로 받아 연다.
-        return h("button.line", { type: "button", onclick: async () => {
-          try {
-            const [full] = await api.rpc("adm_players", { p_query: p.id, p_limit: 1, p_offset: 0, p_sort: "stage" });
-            if (full) editPlayer(full, draw); else toast("플레이어를 찾지 못했습니다.", true);
-          } catch (e) { toast(e.message, true); }
-        } },
-          h("b.rank", null, shown ? String(rank) : "-"),
-          h("span.grow", null, h("b", null, p.nickname || "이름 없음", " ", p.hidden && h("span.chip.wait", null, "숨김"), p.banned && h("span.chip.alert", null, "정지")),
-            h("small", null, `깬 판 ${num(p.clears)} · 최근 ${when(p.last_seen)}`)),
-          h("b.mid", null, `스테이지 ${num(p.best_stage)}`));
-      })) : empty("아직 기록이 없습니다"));
+    const top = [head("랭킹", act("새로 고침", "ghost", draw)), tabs([["week", "주간"], ["all", "전체"]], scope, (v) => { scope = v; week = null; draw(); })];
+    if (scope === "all") {
+      const rows = await api.rpc("adm_ranking", { p_limit: 200 });
+      let rank = 0;
+      box.replaceChildren(...top,
+        h("p.notes", null, "숨김과 정지도 표시를 달아 보입니다. 앱에는 둘 다 안 보이고 순위에서 빠집니다. 같은 스테이지면 먼저 닿은 사람이 위입니다."),
+        rows.length ? h("div.stack.panel", null, rows.map((p) => {
+          const shown = !p.hidden && !p.banned;
+          if (shown) rank++;
+          return rankLine(p.id, shown ? rank : 0, p.nickname, [p.hidden && "숨김", p.banned && "정지"], `깬 판 ${num(p.clears)} · 최근 ${when(p.last_seen)}`, `스테이지 ${num(p.best_stage)}`, draw);
+        })) : empty("아직 기록이 없습니다"));
+      return;
+    }
+    const w = await api.rpc("adm_weekly", { p_week: week, p_limit: 200 }), cfg = await api.rpc("adm_rank_config");
+    const pick = h("select", { "aria-label": "주 고르기", onchange: () => { week = pick.value; draw(); } },
+      [...new Set([w.week, ...w.weeks])].map((d) => h("option", { value: d, selected: d === w.week }, `${d} 시작`)));
+    const state = w.settled ? `나눠 줌 ${when(w.settled.settled_at)}, ${num(w.settled.winners)}명` : "아직 안 나눔. 마감 5분 뒤 처음 켜는 사람이 있을 때 나눕니다.";
+    box.replaceChildren(...top, h("div.row", null, h("div", { style: { minWidth: "220px" } }, pick), h("small", null, state)),
+      w.rows.length ? h("div.stack.panel", null, w.rows.map((r) => {
+        const g = cfg.weekly_rewards[r.rank - 1] || 0;
+        return rankLine(r.id, r.rank, r.nickname, [], g ? `보석 ${num(g)}` : "", `깬 판 ${num(r.clears)}`, draw);
+      })) : empty("이 주에는 기록이 없습니다"));
+  });
+  draw();
+}
+
+/** 랭킹 한 줄. 누르면 그 플레이어를 새로 받아 고치기 창을 연다. 랭킹 줄에는 메모가 없어서 그대로 열면 저장할 때 메모를 지운다. */
+function rankLine(id, rank, nickname, flags, sub, value, redraw) {
+  return h("button.line", { type: "button", onclick: async () => {
+    try {
+      const [full] = await api.rpc("adm_players", { p_query: id, p_limit: 1, p_offset: 0, p_sort: "stage" });
+      if (full) editPlayer(full, redraw); else toast("플레이어를 찾지 못했습니다.", true);
+    } catch (e) { toast(e.message, true); }
+  } },
+    h("b.rank", null, rank ? String(rank) : "-"),
+    h("span.grow", null, h("b", null, nickname || "이름 없음", " ", flags.filter(Boolean).map((f) => h(`span.chip.${f === "정지" ? "alert" : "wait"}`, null, f))), sub && h("small", null, sub)),
+    h("b.mid", null, value));
+}
+
+// ---- 우편 ----
+function mail(box) {
+  const draw = () => load(box, async () => {
+    const rows = await api.rpc("adm_mail_list", { p_limit: 100 });
+    const KIND = { weekly_rank: "주간 보상", admin: "보낸 우편" };
+    box.replaceChildren(head("우편", act("우편 보내기", "", () => sendMail(null, draw))),
+      h("p.notes", null, "보석 우편은 앱의 우편함에서 받습니다. 기한이 지나면 사라집니다. 보낸 것은 되돌릴 수 없습니다."),
+      rows.length ? h("div.stack.panel", null, rows.map((m) => h("div.line", null,
+        h("span.grow", null, h("b", null, m.title, " ", h("span.chip", null, KIND[m.kind] || m.kind)),
+          h("small", null, `${when(m.sent)} · ${num(m.sent_to)}명에게 · 받은 사람 ${num(m.claimed)} · 기한 ${when(m.expires_at)}`)),
+        h("b.mid", null, `보석 ${num(m.gems)}`)))) : empty("보낸 우편이 없습니다"));
+  });
+  draw();
+}
+
+/** 우편 보내기. player가 있으면 그 사람에게, 없으면 정지되지 않은 모든 플레이어에게. */
+function sendMail(player, redraw) {
+  sheet(player ? `${player.nickname || "이름 없음"}에게 우편` : "모두에게 우편", (close) => {
+    const title = h("input", { maxLength: 60 }), body = h("textarea", { rows: 3, maxLength: 500 });
+    const gems = h("input", { type: "number", min: 0, max: 100000, value: 0 }), days = h("input", { type: "number", min: 1, max: 60, value: 7 });
+    return h("div.form", null,
+      field("제목", title, "앱에 그대로 보입니다. 앱은 언어를 바꾸지 않으니 받는 사람에 맞는 말로 씁니다."),
+      field("내용", body), field("보석", gems, "0이면 글만 보냅니다."), field("받을 수 있는 날", days),
+      h("div.row.end", null, act("닫기", "ghost", close), act("보내기", "", async () => {
+        const t = title.value.trim(), g = Number(gems.value), d = Number(days.value);
+        if (!t) throw new Error("제목을 넣어 주세요.");
+        if (!(g >= 0 && g <= 100000)) throw new Error("보석은 0에서 100000입니다.");
+        if (!(d >= 1 && d <= 60)) throw new Error("날 수는 1에서 60입니다.");
+        const who = player ? (player.nickname || "이 플레이어") : "정지되지 않은 모든 플레이어";
+        confirmSheet("우편 보내기", `${who}에게 「${t}」, 보석 ${num(g)}을 보냅니다. 보낸 뒤에는 되돌릴 수 없습니다.`, "보내기", "", async () => {
+          const n = await api.rpc("adm_mail_send", { p_player: player?.id ?? null, p_title: t, p_body: body.value, p_gems: g, p_days: d });
+          toast(`${num(n)}명에게 보냈습니다.`); close(); redraw?.();
+        });
+      })));
+  });
+}
+
+// ---- 주간 보상 ----
+function rewards(box) {
+  const draw = () => load(box, async () => {
+    const c = await api.rpc("adm_rank_config");
+    const list = h("textarea", { rows: 3, value: c.weekly_rewards.join(", ") });
+    const days = h("input", { type: "number", min: 1, max: 60, value: c.mail_days });
+    const gap = h("input", { type: "number", min: 0, max: 600, value: c.clear_gap_sec });
+    box.replaceChildren(head("주간 보상"),
+      h("p.notes", null, "주는 월요일 0시 UTC, 한국 시각 오전 9시에 끊습니다. 마감 5분 뒤 처음 켜는 사람이 있을 때 나눠 주고 우편함으로 보냅니다. 앱은 이 표를 읽어 등수 옆에 보상을 보입니다."),
+      panel(null, h("div.form", null,
+        field("등수마다 보석", list, "쉼표로 끊어 1등부터. 칸 수가 상 받는 등수입니다. 비우면 보상이 없습니다."),
+        field("우편 기한 날 수", days),
+        field("판 수를 다시 세기까지 초", gap, "같은 판이 겹쳐 오는 것을 막습니다. 판 하나가 이보다 빨리 끝나면 덜 셉니다."),
+        h("div.row.end", null, act("저장", "", async () => {
+          const parts = list.value.split(/[\s,]+/).filter(Boolean).map(Number);
+          if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 100000)) throw new Error("보석은 0에서 100000 사이 정수만 씁니다.");
+          await api.rpc("adm_rank_config_save", { p: { weekly_rewards: parts, mail_days: Number(days.value), clear_gap_sec: Number(gap.value) } });
+          toast("저장했습니다."); draw();
+        })))));
   });
   draw();
 }
