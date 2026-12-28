@@ -1,4 +1,3 @@
-import { publicFile } from "./api.js";
 
 // 화면 조각. 글은 모두 textContent로만 넣는다. DB에서 온 글이 태그로 풀리는 길을 두지 않는다.
 
@@ -102,14 +101,6 @@ const TONE = { working: "work", running: "work", done: "work", approved: "work",
   stalled: "alert", queued: "wait", pending: "wait", waiting: "wait" };
 export const tone = (s) => TONE[s] || "soft";
 export const chip = (text, s) => h(`span.chip.${tone(s)}`, null, text);
-export function face(id, size = 36) {
-  // 묶음 그림의 첫 칸에서 머리와 어깨만 보인다.
-  const i = h("img", { src: `art/staff_${id}.png`, alt: "", loading: "lazy", onerror: () => {
-    // 새로 채용한 직원은 묶음 그림이 없다. 저장소의 한 장짜리를 쓰고 그것도 없으면 비운다.
-    if (i.className) i.remove(); else { i.className = "solo"; i.src = publicFile("art", `staff_${id}_idle.png`); }
-  } });
-  return h("span.face", { style: { width: `${size}px`, height: `${size}px` } }, i);
-}
 export const panel = (title, ...kids) => h("section.panel", null, title && h("h3", null, title), kids);
 export const empty = (title, text) => h("div.empty", null, h("b", null, title), text && h("p", null, text));
 export function fold(title, make) {

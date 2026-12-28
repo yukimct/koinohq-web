@@ -1,4 +1,4 @@
-// 회사 DB를 라이브러리 없이 부른다. 로그인은 Supabase Auth, 읽고 쓰기는 PostgREST다.
+// BallLash DB를 라이브러리 없이 부른다. 로그인은 Supabase Auth, 읽고 쓰기는 PostgREST다.
 import { HOST, KEY } from "./config.js";
 
 const BASE = `https://${HOST}`;
@@ -123,44 +123,3 @@ export const insert = (table, row) => rest("POST", table, row);
 export const remove = (table, q) => rest("DELETE", `${table}?${q}`);
 /** 바꾼 줄 수. 조건에 걸려 한 줄도 못 바꿔도 DB는 성공으로 답한다. */
 export const update = async (table, q, v) => (await rest("PATCH", `${table}?${q}&select=id`, v, "return=representation")).length;
-
-// ---- 첨부 ----
-
-export const FILE_MAX = 5 * 1024 * 1024, FILE_COUNT = 6;
-const LONG = 900, QUALITY = 0.6;   // 앱 AttachmentPolicy와 같은 값
-
-/** 올릴 모양으로 바꾼다. 그림은 긴 변을 줄여 JPEG로, 글과 PDF는 그대로. */
-export async function prepare(file) {
-  if (file.type.startsWith("image/")) {
-    let bmp;
-    try { bmp = await createImageBitmap(file); } catch { throw new Error(`${file.name}: 이 브라우저가 읽지 못하는 그림입니다.`); }
-    const k = Math.min(1, LONG / Math.max(bmp.width, bmp.height));
-    const c = document.createElement("canvas");
-    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-    const g = c.getContext("2d");
-    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise((ok) => c.toBlob(ok, "image/jpeg", QUALITY));
-    return { id: crypto.randomUUID(), name: file.name || "붙여 넣은 그림", blob, ext: "jpg", mime: "image/jpeg" };
-  }
-  const kind = { "application/pdf": "pdf", "text/plain": "txt" }[file.type];
-  if (!kind) throw new Error(`${file.name}: 그림, 텍스트, PDF만 받습니다.`);
-  if (file.size > FILE_MAX) throw new Error(`${file.name}: 5MB를 넘습니다.`);
-  if (!file.size) throw new Error(`${file.name}: 빈 파일입니다.`);
-  return { id: crypto.randomUUID(), name: file.name, blob: file, ext: kind, mime: file.type };
-}
-
-export async function upload(folder, items) {
-  const out = [];
-  for (const i of items) {
-    const path = `${folder}/${i.id}.${i.ext}`;
-    try {
-      await call("storage", "POST", `object/attachments/${path}`, i.blob, { "Content-Type": i.mime, "x-upsert": "false" });
-    } catch (e) {
-      // 다시 보낼 때 이미 올라간 것이면 그대로 쓴다.
-      if (e.code !== 409 && !/Duplicate/.test(e.message)) throw e;
-    }
-    out.push(path);
-  }
-  return out;
-}
-export const publicFile = (bucket, name) => `${BASE}/storage/v1/object/public/${bucket}/${name.split("/").map(encodeURIComponent).join("/")}`;
