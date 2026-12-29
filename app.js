@@ -54,8 +54,8 @@ async function out() { await api.signOut(); login(); }
 api.setSignedOut(() => login("로그인이 끝났습니다. 다시 로그인해 주세요."));
 
 // ---- 틀 ----
-const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"], ["ads", "광고"]];
-const VIEWS = { overview, players, ranking, missions, mail, rewards, ads };
+const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"], ["ads", "광고"], ["words", "금칙어"]];
+const VIEWS = { overview, players, ranking, missions, mail, rewards, ads, words };
 let main, nav;
 
 function shell() {
@@ -144,7 +144,7 @@ function playerRow(p, redraw) {
   const flags = [p.hidden && h("span.chip.wait", null, "랭킹 숨김"), p.banned && h("span.chip.alert", null, "정지")];
   return h("button.line", { type: "button", onclick: () => editPlayer(p, redraw) },
     h("span.grow", null, h("b", null, p.nickname || "이름 없음", " ", flags),
-      h("small.one", null, `최고 스테이지 ${num(p.best_stage)} · 클리어 ${num(p.clears)} · 미션 ${num(p.claims)} · ${p.platform || ""} · 최근 ${when(p.last_seen)} · ${p.id.slice(0, 8)}`)));
+      h("small.one", null, `최고 스테이지 ${num(p.best_stage)} · 클리어 ${num(p.clears)} · 미션 ${num(p.claims)} · ${p.platform || ""} · 아이콘 ${num((p.avatar ?? 0) + 1)} · 닉네임 변경 ${num(p.renames ?? 0)}회 · 최근 ${when(p.last_seen)} · ${p.id.slice(0, 8)}`)));
 }
 
 function editPlayer(p, redraw) {
@@ -155,7 +155,12 @@ function editPlayer(p, redraw) {
     const note = h("textarea", { rows: 2, value: p.note || "" });
     return h("div.form", null,
       h("p.soft.wrap", null, `id ${p.id}`), h("p.soft", null, `가입 ${when(p.created_at)} · 최근 ${when(p.last_seen)} · ${p.app_version || "버전 미상"}`),
-      field("닉네임", nick, "비우면 삭제합니다. 여기서는 중복 검사를 하지 않습니다."),
+      field("닉네임", nick, "비우면 삭제합니다. 다음 실행 때 기본 닉네임이 새로 붙습니다. 여기서는 중복과 금칙어 검사를 하지 않습니다."),
+      h("div.row.between", null, h("p.soft", null, `프로필 아이콘 ${num((p.avatar ?? 0) + 1)} · 닉네임 변경 ${num(p.renames ?? 0)}회. 첫 변경만 무료입니다.`),
+        (p.renames ?? 0) > 0 && act("무료 변경 되돌리기", "ghost", () => confirmSheet("무료 변경 되돌리기", `${p.nickname || "이름 없음"}의 닉네임 변경 횟수를 0으로 되돌립니다. 다음 한 번은 보석 없이 바꿀 수 있습니다. 앱은 다음 실행부터 반영합니다.`, "되돌리기", "", async () => {
+          await api.rpc("adm_player_reset_renames", { p_id: p.id });
+          toast("되돌렸습니다."); close(); redraw();
+        }))),
       field("최고 스테이지", best, "비정상 기록일 때만 수정합니다."),
       h("label.check", null, hidden, "랭킹 숨김"),
       h("label.check", null, banned, "계정 정지. 기록 집계와 미션 보상이 막힙니다."),
@@ -272,6 +277,26 @@ function rewards(box) {
           await api.rpc("adm_rank_config_save", { p: { weekly_rewards: parts, mail_days: Number(days.value), clear_gap_sec: Number(gap.value) } });
           toast("저장했습니다."); draw();
         })))));
+  });
+  draw();
+}
+
+// ---- 금칙어 ----
+// 닉네임에 이 낱말이 들어 있으면 서버가 거절한다. 소문자로 바꾸고 빈칸, 밑줄, 하이픈, 숫자를 뺀 뒤에 본다.
+function words(box) {
+  const draw = () => load(box, async () => {
+    const list = await api.rpc("adm_banned_words");
+    const input = h("input", { placeholder: "추가할 낱말", maxLength: 20, "aria-label": "추가할 낱말" });
+    box.replaceChildren(head("금칙어"),
+      h("p.notes", null, "닉네임 변경 시 이 낱말이 들어 있으면 거절합니다. 대소문자와 빈칸, 밑줄, 하이픈, 숫자는 무시합니다. 이미 쓰고 있는 닉네임은 바꾸지 않으니 플레이어 화면에서 지우세요. 두 글자보다 짧은 낱말은 멀쩡한 닉네임까지 막아서 받지 않습니다."),
+      panel(null, h("div.row", null, h("div.grow", null, input), act("추가", "", async () => {
+        const w = input.value.trim().toLowerCase();
+        if (w.length < 2) throw new Error("두 글자 이상 넣어 주세요.");
+        await api.rpc("adm_banned_word_save", { p_word: w, p_add: true }); toast("추가했습니다."); draw();
+      }))),
+      list.length ? h("div.stack.panel", null, list.map(({ word: w }) => h("div.line", null, h("span.grow", null, w),
+        act("삭제", "ghost", async () => { await api.rpc("adm_banned_word_save", { p_word: w, p_add: false }); toast("삭제했습니다."); draw(); }))))
+        : empty("금칙어가 없습니다"));
   });
   draw();
 }
