@@ -62,7 +62,8 @@ nav.groups,nav.sub{display:none}
 .bars{display:flex;align-items:stretch;gap:2px;height:140px;border-bottom:1px solid var(--line);margin-bottom:22px}
 .bar{position:relative;flex:1;min-width:0;padding:0;border:0;background:none;display:flex;align-items:flex-end;cursor:pointer}
 .bar i{display:block;width:100%;background:var(--wall);border-radius:3px 3px 0 0}.bar:hover i,.bar:focus i{background:var(--floor)}
-.bar span{position:absolute;top:100%;left:50%;transform:translateX(-50%);font-size:11px;color:var(--soft);white-space:nowrap;padding-top:3px}
+/* 날짜 글자만 기준선 아래에 단다. 쌓은 막대 .stk도 span이라 「.bar span」으로 걸면 막대까지 기준선 아래로 내려갔다(2026-12-30). */
+.bar .day{position:absolute;top:100%;left:50%;transform:translateX(-50%);font-size:11px;color:var(--soft);white-space:nowrap;padding-top:3px}
 
 /* 수익 화면. 회사 앱 재무 탭과 같은 구성이다. */
 .stack-v{display:flex;flex-direction:column;gap:10px;min-width:0}

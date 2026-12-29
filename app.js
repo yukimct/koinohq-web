@@ -164,7 +164,7 @@ function chart(rows, key, label) {
     h("div.bars", null, rows.map((r, i) => {
       const show = () => { tip.textContent = `${label}  ${r.day}  ${num(r[key])}`; };
       return h("button.bar", { type: "button", title: `${r.day} ${r[key]}`, onmouseenter: show, onfocus: show, onclick: show },
-        h("i", { style: { height: `${(r[key] / max) * 100}%` } }), (i % step === 0 || i === rows.length - 1) && h("span", null, r.day.slice(5)));
+        h("i", { style: { height: `${(r[key] / max) * 100}%` } }), (i % step === 0 || i === rows.length - 1) && h("span.day", null, r.day.slice(5)));
     })));
 }
 
@@ -443,7 +443,7 @@ function stackChart(rows, lastNote) {
       return h("button.bar", { type: "button", title: `${r.title} ${won(r.sales + r.ads)}`, onmouseenter: show, onfocus: show, onclick: show },
         h("span.stk", { style: { height: `${((r.sales + r.ads) / max) * 100}%` } },
           h("i", { style: { flex: `${r.sales} 0 0`, background: SALES_COLOR } }), h("i", { style: { flex: `${r.ads} 0 0`, background: ADS_COLOR } })),
-        (i % step === 0 || i === rows.length - 1) && h("span", null, r.short));
+        (i % step === 0 || i === rows.length - 1) && h("span.day", null, r.short));
     })),
     h("div.legend", null, h("span", null, h("i", { style: { background: SALES_COLOR } }), "결제 수익"), h("span", null, h("i", { style: { background: ADS_COLOR } }), "광고 수익")));
 }
