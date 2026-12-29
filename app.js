@@ -1,7 +1,11 @@
-// BallLash 어드민. 2026-12-28에 회사 화면을 걷어내고 이 게임의 어드민으로 바꿨다.
-// 로그인과 2차 인증은 회사 때와 같다. 같은 계정으로 들어온다. 막는 것은 DB의 is_owner()다.
+// KoinoHQ 통합 어드민. 회사 앱 KoinoHQ처럼 재무, DogPuzzle, BallLash를 한 페이지에서 본다(2026-12-29).
+// 들어오는 로그인과 2차 인증은 BallLash DB 계정이다. 회사 때와 같은 계정이고 막는 것은 DB의 is_owner()다.
+// 재무와 BallLash 수익은 DogPuzzle DB를 부르므로 그 안에서 DogPuzzle 관리자 계정으로 한 번 더 로그인한다.
+// DogPuzzle 묶음은 DogPuzzle 어드민 웹을 프레임으로 띄운다.
 import * as api from "./api.js";
 import { h, when, empty, tabs, toast, act, sheet, confirmSheet, field, panel, dayKey } from "./ui.js";
+import { won, usd, revUsd, signedWon, signedUsd, pct, inScope, RANGES, rangeBounds, GRAINS, grainTitle, adTotal, saleTotal,
+  costState, costSpan, costOriginal, costPayload, costSameMonth, costDateGuide } from "./fin.js";
 
 const app = document.getElementById("app");
 let leave = () => {};
@@ -13,13 +17,13 @@ const why = (e) => WHY[e.message] || e.message;
 
 function gate(title, text, ...kids) {
   leave(); leave = () => {};
-  app.replaceChildren(h("main.gate", null, h("div.panel", null, h("div.logo", null, "BallLash"), h("h1", null, title), h("p.soft", null, text), kids)));
+  app.replaceChildren(h("main.gate", null, h("div.panel", null, h("div.logo", null, "KoinoHQ"), h("h1", null, title), h("p.soft", null, text), kids)));
 }
 
 function login(message) {
   const email = h("input", { type: "email", autocomplete: "username", required: true }), pass = h("input", { type: "password", autocomplete: "current-password", required: true });
   const stay = h("input", { type: "checkbox" }), err = h("p.alert", { role: "alert" }, message || ""), btn = h("button.btn", null, "로그인");
-  gate("어드민", "회사 앱 때 쓰던 계정으로 로그인합니다.", h("form.form", { onsubmit: async (ev) => {
+  gate("통합 어드민", "재무, DogPuzzle, BallLash를 한곳에서 관리합니다. 회사 앱 때 쓰던 관리자 계정으로 로그인합니다.", h("form.form", { onsubmit: async (ev) => {
     ev.preventDefault(); btn.disabled = true; err.textContent = "";
     try { await api.signIn(email.value.trim(), pass.value, stay.checked); await enter(); } catch (e) { err.textContent = why(e); btn.disabled = false; }
   } }, field("이메일", email), field("비밀번호", pass), h("label.check", null, stay, "이 브라우저에 로그인 유지"), btn, err));
@@ -41,7 +45,7 @@ function codeForm(factorId, ...top) {
 async function enter() {
   if ((await api.level()) === "aal2") return shell();
   const on = (await api.factors()).find((f) => f.status === "verified");
-  if (on) return gate("2차 인증", "휴대폰 인증 앱에 뜬 6자리 숫자를 넣어 주세요. 회사 앱 때 등록한 「KoinoHQ」 항목입니다.", codeForm(on.id));
+  if (on) return gate("2차 인증", "휴대폰 인증 앱에 뜬 6자리 숫자를 넣어 주세요. 인증 앱의 「KoinoHQ」 항목입니다.", codeForm(on.id));
   gate("2차 인증 등록", "비밀번호만으로는 열리지 않게 합니다. 처음 한 번만 등록하면 됩니다.", act("등록 시작", "", async () => {
     const f = await api.enroll(), svg = f.totp.qr_code;
     const src = svg.startsWith("data:") ? svg : `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
@@ -54,26 +58,70 @@ async function out() { await api.signOut(); login(); }
 api.setSignedOut(() => login("로그인이 끝났습니다. 다시 로그인해 주세요."));
 
 // ---- 틀 ----
-const MENU = [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"], ["rewards", "주간 보상"], ["ads", "광고"], ["words", "금칙어"], ["revenue", "수익"]];
-const VIEWS = { overview, players, ranking, missions, mail, rewards, ads, words, revenue };
-let main, nav;
+// 메뉴는 세 묶음이다. 회사 앱 아래 탭(재무, 도그퍼즐, BallLash)과 같다. 주소는 「#묶음/칸」이다.
+const GROUPS = [
+  { id: "fin", title: "재무", items: [["overview", "전체"], ["ads", "광고"], ["sales", "결제"], ["costs", "고정 비용"]] },
+  { id: "dp", title: "DogPuzzle", items: [[null, "DogPuzzle 어드민"]] },
+  { id: "bl", title: "BallLash", items: [["overview", "개요"], ["players", "플레이어"], ["ranking", "랭킹"], ["missions", "미션"], ["mail", "우편"],
+    ["rewards", "주간 보상"], ["ads", "광고"], ["words", "금칙어"], ["revenue", "수익"]] },
+];
+const routeOf = (g, k) => (k ? `${g}/${k}` : g);
+const VIEWS = {
+  "fin/overview": finance("overview"), "fin/ads": finance("ads"), "fin/sales": finance("sales"), "fin/costs": finance("costs"),
+  dp: null,
+  "bl/overview": overview, "bl/players": players, "bl/ranking": ranking, "bl/missions": missions, "bl/mail": mail,
+  "bl/rewards": rewards, "bl/ads": ads, "bl/words": words, "bl/revenue": revenue,
+};
+const HOME = "fin/overview";
+let main, side, groupBar, sub, dpHolder;
+
+/** 주소를 메뉴 한 칸으로. 묶음 이름만 오면 그 묶음의 첫 칸, 옛 BallLash 주소(#players 등)는 BallLash로, 모르는 것은 재무 전체로. */
+function resolve(raw) {
+  if (raw in VIEWS) return raw;
+  const [first] = raw.split("/"), g = GROUPS.find((x) => x.id === first);
+  if (g) return routeOf(g.id, g.items[0][0]);
+  if (`bl/${first}` in VIEWS) return `bl/${first}`;
+  return HOME;
+}
 
 function shell() {
-  nav = h("nav", { "aria-label": "메뉴" }, MENU.map(([k, t]) => h("a", { href: `#${k}`, "data-k": k }, t)));
+  const link = (g, [k, t]) => h("a", { href: `#${routeOf(g.id, k)}`, "data-k": routeOf(g.id, k) }, t);
+  // 넓은 화면은 왼쪽에 묶음 셋을 다 펼친다.
+  side = h("nav.side", { "aria-label": "메뉴" }, GROUPS.map((g) => h("div.group", null, h("h3.gtitle", null, g.title), g.items.map((it) => link(g, it)))));
+  // 좁은 화면은 아래에 묶음 셋과 로그아웃, 위에 고른 묶음의 칸들을 둔다. 회사 앱의 아래 탭과 위 메뉴와 같은 짜임이다.
+  groupBar = h("nav.groups", { "aria-label": "묶음" }, GROUPS.map((g) => h("a", { href: `#${routeOf(g.id, g.items[0][0])}`, "data-g": g.id }, g.title)),
+    h("button.gout", { type: "button", onclick: out }, "로그아웃"));
+  sub = h("nav.sub", { "aria-label": "묶음 메뉴" });
   main = h("main");
+  dpHolder = h("div", { hidden: true });
   app.replaceChildren(h("div.shell", null,
-    h("aside", null, h("div.brand", null, h("b", null, "BallLash"), h("small", null, "어드민")), nav, h("button.btn.ghost.out", { type: "button", onclick: out }, "로그아웃")),
-    h("div.body", null, main)));
+    h("aside", null, h("div.brand", null, h("b", null, "KoinoHQ"), h("small", null, "통합 어드민")), side, h("button.btn.ghost.out", { type: "button", onclick: out }, "로그아웃")),
+    h("div.body", null, sub, main, dpHolder), groupBar));
   route();
 }
 
 function route() {
   if (!main?.isConnected) return;
-  const [name] = location.hash.slice(1).split("/"), key = VIEWS[name] ? name : "overview";
+  const raw = location.hash.slice(1), key = resolve(raw);
+  if (raw !== key) history.replaceState(null, "", `#${key}`);
+  const group = GROUPS.find((g) => key === g.id || key.startsWith(`${g.id}/`));
   leave(); leave = () => {};
-  for (const a of nav.children) a.toggleAttribute("aria-current", a.dataset.k === key);
-  const box = h(`div.view.v-${key}`);
-  main.replaceChildren(box); window.scrollTo(0, 0);
+  for (const a of side.querySelectorAll("a")) a.toggleAttribute("aria-current", a.dataset.k === key);
+  for (const a of groupBar.querySelectorAll("a")) a.toggleAttribute("aria-current", a.dataset.g === group.id);
+  sub.replaceChildren(...(group.items.length > 1 ? group.items.map(([k, t]) =>
+    h("a", { href: `#${routeOf(group.id, k)}`, "aria-current": routeOf(group.id, k) === key || null }, t)) : []));
+  sub.hidden = group.items.length < 2;
+  window.scrollTo(0, 0);
+  // DogPuzzle 어드민은 한 번 띄운 프레임을 숨겨 두었다가 다시 보인다.
+  if (key === "dp") {
+    main.hidden = true; main.replaceChildren();
+    if (!dpHolder.firstChild) dpHolder.append(dogpuzzleBox());
+    dpHolder.hidden = false;
+    return;
+  }
+  dpHolder.hidden = true; main.hidden = false;
+  const box = h(`div.view.v-${key.replace("/", "-")}`);
+  main.replaceChildren(box);
   try { leave = VIEWS[key](box) || (() => {}); }
   catch (e) { box.replaceChildren(empty("화면을 열지 못했습니다", `새로고침해 주세요. ${e.message}`)); }
 }
@@ -358,28 +406,18 @@ function editMission(m, redraw) {
   });
 }
 
-// ---- 수익 ----
-// 회사 앱 KoinoHQ 재무 탭의 세 화면(전체, 광고, 결제)을 BallLash 몫으로 걸러 같은 구성과 숫자로 보인다.
-// 2026-12-29 사용자 지시 「ballLash 어드민에서는 결제나 광고 소득메뉴가 없네」 「앱에서 보는 페이지 자체를 보게 해줄 수는 없을까」.
+// ---- 재무와 수익 ----
+// 회사 앱 KoinoHQ 재무 탭(전체, 광고, 결제, 고정 비용)과 같은 구성과 숫자다. 화면 코드는 하나이고 범위만 다르다.
+//   재무           회사 전체. fin_month, fin_series. 고정 비용과 순이익이 있다.
+//   BallLash 수익  그 앱 몫. fin_app_month, fin_app_series. 고정 비용은 회사 전체가 내는 것이라 없다.
+// 2026-12-29 사용자 지시 「회사 앱처럼 재무, 도그퍼즐, 볼래쉬 어드민을 한번에 볼 수 있는 페이지」.
 // 자료는 BallLash DB에 없다. DogPuzzle DB의 fin_ 함수가 계정 전체의 AdMob과 스토어 판매를 모아 두어서,
-// 이 화면만 DogPuzzle 관리자 계정으로 한 번 더 로그인해 그 함수를 부른다(api.dp).
-// 앱 고르는 규칙은 KoinoHQ FinanceApp, 서버 fin_app_month와 같다. 영문자와 숫자만 남긴 소문자에 balllash가 들어 있으면 이 앱이다.
+// 이 화면들은 DogPuzzle 관리자 계정으로 한 번 더 로그인해 그 함수를 부른다(api.dp).
+// 앱 고르는 규칙은 KoinoHQ FinanceApp, 서버 fin_app_month와 같다. 영문자와 숫자만 남긴 소문자에 key가 들어 있으면 그 앱이다.
 const FIN_APP = { key: "balllash", name: "BallLash" };
-const finKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-const isMine = (name) => finKey(name).includes(FIN_APP.key);
+/** 자식을 갈아 끼운다. 조건부로 빠진 칸(false, null)은 버리고 배열은 펼친다. replaceChildren은 false를 글자 「false」로 넣는다. */
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(9).filter((k) => k != null && k !== false));
 const SALES_COLOR = "var(--gem)", ADS_COLOR = "var(--wall)";
-
-// 금액 표기는 KoinoHQ HQMoney와 같다. 원은 반올림, 달러는 두 자리, 수익 달러는 여섯 자리.
-const REVENUE_DIGITS = 6;
-const won = (n) => { const v = Math.round(Number(n) || 0); return `${v < 0 ? "-" : ""}${Math.abs(v).toLocaleString("en-US")}원`; };
-const usd = (n, d = 2) => {
-  const v = Math.round((Number(n) || 0) * 10 ** d) / 10 ** d;
-  return `${v < 0 ? "-" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
-};
-const revUsd = (n) => usd(n, REVENUE_DIGITS);
-const signedWon = (v) => (Math.round(v) === 0 ? won(0) : (v < 0 ? "-" : "+") + won(Math.abs(v)));
-const signedUsd = (v) => (Math.round(v * 100) === 0 ? usd(0) : (v < 0 ? "-" : "+") + usd(Math.abs(v)));
-const pct = (v) => (v == null ? "없음" : `${(v * 100).toFixed(1)}%`);
 
 /** 이름과 금액 한 줄. 원을 크게, 달러를 그 아래에. */
 function money(label, w, u, { color, signed, note } = {}) {
@@ -394,27 +432,8 @@ const stat = (label, v) => h("div.fig", null, h("b", null, v), h("small", null, 
 const stats = (t) => h("div.figs.small", null, stat("요청", num(t.requests)), stat("일치율", pct(t.requests > 0 ? t.matched / t.requests : null)),
   stat("노출", num(t.impressions)), stat("클릭", num(t.clicks)));
 
-// 기간. KoinoHQ FinanceRange와 같다. 둘 다 든다.
-const RANGES = [["thisMonth", "이번 달"], ["lastMonth", "지난달"], ["days30", "30일"], ["year", "1년"]];
-function rangeBounds(r, today = new Date()) {
-  const first = new Date(today.getFullYear(), today.getMonth(), 1), addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-  if (r === "lastMonth") return [new Date(today.getFullYear(), today.getMonth() - 1, 1), addDays(first, -1)];
-  if (r === "days30") return [addDays(today, -29), today];
-  if (r === "year") return [addDays(today, -364), today];
-  return [first, today];
-}
-
-// 일, 주, 월. KoinoHQ FinanceGrain과 같다.
-const GRAINS = { day: { label: "일", count: 30, unit: "일" }, week: { label: "주", count: 12, unit: "주" }, month: { label: "월", count: 12, unit: "달" } };
-function grainTitle(g, start, short) {
-  const [y, m, d] = start.split("-").map(Number);
-  if (g === "day") return short ? `${d}` : `${m}월 ${d}일`;
-  if (g === "week") return short ? `${m}/${d}` : `${m}월 ${d}일 주`;
-  return short ? `${m}월` : `${y}년 ${m}월`;
-}
-
 /** 결제와 광고를 쌓은 막대. 막대를 누르거나 올리면 그 칸 값이 위에 뜬다. */
-function stackChart(rows, label, lastNote) {
+function stackChart(rows, lastNote) {
   const max = Math.max(1, ...rows.map((r) => r.sales + r.ads));
   const tip = h("p.tip", null, lastNote);
   const step = Math.max(1, Math.ceil(rows.length / 8));
@@ -432,11 +451,11 @@ function stackChart(rows, label, lastNote) {
 /** DogPuzzle 로그인. 비밀번호 다음 인증 앱 숫자. 2차 인증까지 끝나면 done을 부른다. */
 async function dpReady(box, done) {
   const dp = api.dp;
-  const pane = (title, text, ...kids) => box.replaceChildren(panel(null, h("h2", null, title), h("p.soft", null, text), kids));
+  const pane = (title, text, ...kids) => fill(box, panel(null, h("h2", null, title), h("p.soft", null, text), kids));
   if (!dp.hasLogin()) {
     const email = h("input", { type: "email", autocomplete: "username", required: true }), pass = h("input", { type: "password", autocomplete: "current-password", required: true });
     const stay = h("input", { type: "checkbox" }), err = h("p.alert", { role: "alert" }), btn = h("button.btn", null, "로그인");
-    pane("DogPuzzle 로그인", "수익 자료는 DogPuzzle 서버에 있습니다. 회사 앱 KoinoHQ와 같은 DogPuzzle 관리자 계정으로 로그인합니다.",
+    pane("DogPuzzle 로그인", "재무 자료는 DogPuzzle 서버에 있습니다. 회사 앱 KoinoHQ와 같은 DogPuzzle 관리자 계정으로 로그인합니다.",
       h("form.form", { onsubmit: async (ev) => {
         ev.preventDefault(); btn.disabled = true; err.textContent = "";
         try { await dp.signIn(email.value.trim(), pass.value, stay.checked); await dpReady(box, done); } catch (e) { err.textContent = why(e); btn.disabled = false; }
@@ -463,23 +482,40 @@ async function dpReady(box, done) {
   queueMicrotask(() => code.focus());
 }
 
-let revTab = "overview", revGrain = null, revRange = "thisMonth";
-let revMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+/** 범위마다 고른 칸(손익표의 달, 일주월, 광고와 결제의 기간)을 따로 기억한다. 메뉴를 오가도 남는다. */
+function finState() {
+  const n = new Date();
+  return { tab: "overview", grain: null, range: "thisMonth", month: new Date(n.getFullYear(), n.getMonth(), 1) };
+}
+const FIN_ALL = { app: null, st: finState() };
+const FIN_BL = { app: FIN_APP, st: finState() };
+const FIN_PAGES = { overview: finOverview, ads: finAds, sales: finSales, costs: finCosts };
 
-function revenue(box) {
+/** 재무 화면의 틀. 제목, 새로고침, DogPuzzle 로그아웃, DogPuzzle 로그인을 거친 본문. tabbed면 전체, 광고, 결제 탭을 위에 둔다. */
+function finView(box, sc, title, note, tabbed) {
   const page = h("div.stack-v");
   const draw = () => {
-    box.replaceChildren(
-      head("수익", act("새로고침", "ghost", draw),
+    fill(box,
+      head(title, act("새로고침", "ghost", draw),
         api.dp.hasLogin() && act("DogPuzzle 로그아웃", "ghost", async () => { await api.dp.signOut(); draw(); })),
-      h("p.notes", null, "회사 앱 재무 탭의 전체, 광고, 결제를 BallLash 몫으로 걸러 보입니다. 자료가 DogPuzzle 서버에 있어 DogPuzzle 관리자 계정으로 한 번 더 로그인합니다."),
-      tabs([["overview", "전체"], ["ads", "광고"], ["sales", "결제"]], revTab, (t) => { revTab = t; draw(); }),
+      h("p.notes", null, note),
+      tabbed && tabs([["overview", "전체"], ["ads", "광고"], ["sales", "결제"]], sc.st.tab, (t) => { sc.st.tab = t; draw(); }),
       page);
-    load(page, () => dpReady(page, () => ({ overview: revOverview, ads: revAds, sales: revSales })[revTab](page)));
+    load(page, () => dpReady(page, () => FIN_PAGES[sc.st.tab](page, sc)));
   };
   // 실패한 부르기가 제 자리에 오류를 그린 뒤에 로그인 화면을 그린다. 바로 그리면 오류가 로그인 화면을 덮는다.
   api.dp.setSignedOut(() => setTimeout(() => { if (box.isConnected) draw(); }, 0));
   draw();
+}
+
+const FIN_NOTE = "회사 전체 숫자입니다. 자료가 DogPuzzle 서버에 있어 DogPuzzle 관리자 계정으로 한 번 더 로그인합니다.";
+const FIN_TITLE = { overview: "재무 전체", ads: "재무 광고", sales: "재무 결제", costs: "고정 비용" };
+/** 재무 메뉴 한 칸. 회사 앱 재무 탭의 전체, 광고, 결제와 고정 비용 편집. */
+// 메뉴 표(VIEWS)가 이 파일 위쪽에서 먼저 만들어져서 const가 아니라 function으로 둔다.
+function finance(tab) { return (box) => { FIN_ALL.st.tab = tab; finView(box, FIN_ALL, FIN_TITLE[tab], FIN_NOTE, false); }; }
+/** BallLash 수익. 같은 화면을 이 앱 몫으로 거른다. */
+function revenue(box) {
+  finView(box, FIN_BL, "수익", "재무의 전체, 광고, 결제를 BallLash 몫으로 걸러 보입니다. 자료가 DogPuzzle 서버에 있어 DogPuzzle 관리자 계정으로 한 번 더 로그인합니다.", true);
 }
 
 /** 한 앱 몫 함수는 DogPuzzle sql/migrations/159에 있다. 운영에 아직 없으면 그렇다고 알린다. */
@@ -489,30 +525,49 @@ async function finApp(name, args) {
     throw e;
   }
 }
+const finMonth = (sc, month) => sc.app ? finApp("fin_app_month", { p_month: dayKey(month), p_app: sc.app.key }) : api.dp.rpc("fin_month", { p_month: dayKey(month) });
+const finSeries = (sc, g) => sc.app ? finApp("fin_app_series", { p_grain: g, p_n: GRAINS[g].count, p_today: dayKey(), p_app: sc.app.key })
+  : api.dp.rpc("fin_series", { p_grain: g, p_n: GRAINS[g].count, p_today: dayKey() });
 
 // 전체. 손익표와 일, 주, 월별 수익.
-function revOverview(page) {
-  const body = h("div.stack-v");
+function finOverview(page, sc) {
+  const st = sc.st, body = h("div.stack-v");
   const draw = () => {
-    page.replaceChildren(tabs([[null, "손익표"], ...Object.entries(GRAINS).map(([g, v]) => [g, v.label])], revGrain, (g) => { revGrain = g; draw(); }), body);
-    if (revGrain) {
-      const g = revGrain;
-      load(body, async () => revSeries(body, g, await finApp("fin_app_series", { p_grain: g, p_n: GRAINS[g].count, p_today: dayKey(), p_app: FIN_APP.key }), (start) => {
+    fill(page, tabs([[null, "손익표"], ...Object.entries(GRAINS).map(([g, v]) => [g, v.label])], st.grain, (g) => { st.grain = g; draw(); }), body);
+    if (st.grain) {
+      const g = st.grain;
+      load(body, async () => finSeriesView(body, g, await finSeries(sc, g), (start) => {
+        // 월 목록에서 한 달을 고르면 그 달의 손익표로 넘어간다.
         const [y, m] = start.split("-").map(Number);
-        revMonth = new Date(y, m - 1, 1); revGrain = null; draw();
-      }));
+        st.month = new Date(y, m - 1, 1); st.grain = null; draw();
+      }, sc));
     } else {
-      load(body, async () => revMonthView(body, await finApp("fin_app_month", { p_month: dayKey(revMonth), p_app: FIN_APP.key }), draw));
+      load(body, async () => finMonthView(body, await finMonth(sc, st.month), draw, sc));
     }
   };
   draw();
 }
 
-function revMonthView(body, d, redraw) {
-  const now = new Date(), isNow = revMonth.getFullYear() === now.getFullYear() && revMonth.getMonth() === now.getMonth();
-  const shift = (n) => { revMonth = new Date(revMonth.getFullYear(), revMonth.getMonth() + n, 1); redraw(); };
+/** 앱 몫에서 고른 기간에 광고와 결제 기록이 하나도 없을 때 맨 위에 띄우는 안내. 0원만 보이면 고장으로 읽혔다(2026-12-29). 회사 전체에는 띄우지 않는다. */
+const noRecord = (sc, none) => sc.app && none && h("p.panel.notice", { role: "status" },
+  `아직 ${sc.app.name} 수익 기록이 없습니다. AdMob 앱 미등록(테스트 광고)이고 스토어 출시 전이라 결제 보고서도 없습니다.`);
+
+/** 맨 위. 회사 전체는 순이익 하나와 그 아래 수익, 고정 비용. 앱 몫은 고정 비용이 없어 수익 하나만. */
+function finSummary(d, sc) {
+  if (sc.app) return panel(null, big(`${sc.app.name} 수익`, d.revenue_krw, d.revenue_usd, "var(--ok)", "결제 수익과 광고 수익을 더한 것"));
+  const color = d.profit_krw < 0 ? "var(--alert)" : "var(--ok)";
+  return panel(null,
+    h("div.big", null, h("small", null, "순이익"), h("b", { style: { color } }, signedWon(d.profit_krw)), h("span", { style: { color } }, signedUsd(d.profit_usd))),
+    h("hr"),
+    money("수익", d.revenue_krw, d.revenue_usd, { color: "var(--ok)", note: "결제 수익과 광고 수익을 더한 것" }),
+    money("고정 비용", -d.fixed_krw, -d.fixed_usd, { color: "var(--alert)", signed: true }));
+}
+
+function finMonthView(body, d, redraw, sc) {
+  const st = sc.st, now = new Date(), isNow = st.month.getFullYear() === now.getFullYear() && st.month.getMonth() === now.getMonth();
+  const shift = (n) => { st.month = new Date(st.month.getFullYear(), st.month.getMonth() + n, 1); redraw(); };
   const s = d.sales, total = Math.max(d.revenue_krw, 0);
-  const share = (v) => h("div.meter", null, h("i", { style: { width: `${Math.max(1, total > 0 ? (v / total) * 100 : 0)}%` } }));
+  const share = (v, cls = "") => h(`div.meter${cls}`, null, h("i", { style: { width: `${Math.max(1, total > 0 ? (v / total) * 100 : 0)}%` } }));
   const days = d.by_day.map((r) => ({ title: `${Number(r.day.slice(5, 7))}월 ${Number(r.day.slice(8))}일`, short: `${Number(r.day.slice(8))}`, sales: Number(r.proceeds_krw), ads: Number(r.ads_krw) }));
   const appParts = (a) => {
     const p = [];
@@ -521,16 +576,18 @@ function revMonthView(body, d, redraw) {
     if (a.refund_krw != 0) p.push(`환불 ${won(a.refund_krw)}`);
     return p.length ? p.join(" · ") : "수익 없음";
   };
+  const how = sc.app ? "결제는 판매일, 광고는 번 날의 유럽중앙은행 고시 환율로 셉니다." : "결제는 판매일, 광고는 번 날, 고정 비용은 결제일의 유럽중앙은행 고시 환율로 셉니다.";
   const rate = d.fx?.low != null && d.fx?.high != null ? ` 이 달 환율은 1달러에 ${won(d.fx.low)}에서 ${won(d.fx.high)} 사이입니다.` : "";
-  body.replaceChildren(
+  fill(body,
     h("div.row.between.panel.monthbar", null,
       h("button.btn.ghost", { type: "button", onclick: () => shift(-1), "aria-label": "지난달" }, "이전"),
-      h("b", null, `${revMonth.getFullYear()}년 ${revMonth.getMonth() + 1}월`),
+      h("b", null, `${st.month.getFullYear()}년 ${st.month.getMonth() + 1}월`),
       h("button.btn.ghost", { type: "button", onclick: () => shift(1), disabled: isNow, "aria-label": "다음 달" }, "다음")),
-    panel(null, big(`${FIN_APP.name} 수익`, d.revenue_krw, d.revenue_usd, "var(--ok)", "결제 수익과 광고 수익을 더한 것")),
+    noRecord(sc, !d.by_app.length && Number(s.units) === 0 && Number(s.refunds) === 0 && Number(d.ads.krw) === 0 && Number(d.ads.usd) === 0),
+    finSummary(d, sc),
     panel("수익 구성",
       money("결제 수익", s.proceeds_krw, s.proceeds_usd, { note: "스토어가 수수료를 떼고 남긴 것" }), share(s.proceeds_krw),
-      money("광고 수익", d.ads.krw, d.ads.usd, { note: "AdMob 예상 수익" }), h("div.meter.ads", null, h("i", { style: { width: `${Math.max(1, total > 0 ? (d.ads.krw / total) * 100 : 0)}%` } }))),
+      money("광고 수익", d.ads.krw, d.ads.usd, { note: d.ads.paid_usd == null ? "AdMob 예상 수익" : "AdMob 확정 지급액" }), share(d.ads.krw, ".ads")),
     panel(null, h("div.row.between", null, h("h3", null, "결제"), h("small", null, s.refunds > 0 ? `${num(s.units)}건, 환불 ${num(s.refunds)}건` : `${num(s.units)}건`)),
       money("고객이 낸 금액", s.gross_krw, s.gross_usd),
       money("환불", -s.refund_krw, -s.refund_usd, { color: "var(--alert)", signed: true }),
@@ -538,52 +595,65 @@ function revMonthView(body, d, redraw) {
       money("매출", s.net_krw, s.net_usd, { note: "고객이 낸 금액에서 환불을 뺀 것" }),
       money("스토어 수수료", -s.fee_krw, -s.fee_usd, { color: "var(--soft)", signed: true }),
       money("결제 수익", s.proceeds_krw, s.proceeds_usd, { color: SALES_COLOR })),
-    days.length > 0 && panel("일별 수익", stackChart(days, "일별 수익", `이 달 합계 ${won(d.revenue_krw)}`)),
+    days.length > 0 && panel("일별 수익", stackChart(days, `이 달 합계 ${won(d.revenue_krw)}`)),
     panel("앱별 수익", d.by_app.length ? d.by_app.map((a) => h("div", null, money(a.app, a.revenue_krw, a.revenue_usd), h("small", null, appParts(a))))
       : h("p.soft", null, "이 달 수익 없음")),
+    !sc.app && h("section.panel", null,
+      h("div.row.between", null, h("h3", null, "이 달 고정 비용"), h("a.btn.ghost", { href: "#fin/costs" }, "편집")),
+      d.fixed.length ? d.fixed.map((c) => money(c.name, c.krw_month, c.usd_month, { color: "var(--alert)",
+        note: [costOriginal(c) || null, c.bill_day != null ? `${c.bill_day}일 결제` : null, costSpan(c), c.note || null].filter(Boolean).join(" · ") }))
+        : h("p.soft", null, "이 달에 낸 고정 비용 없음")),
     h("div.notes.stack-v", null,
-      h("b", null, `Google Play 수수료 ${pct(d.play_fee_rate)}로 계산. 바꾸는 것은 회사 앱 재무 탭에서 합니다.`),
-      h("p", null, `${FIN_APP.name} 몫만 셉니다. 고정 비용은 회사 전체가 내는 것이라 넣지 않습니다. 순이익은 회사 앱 재무 탭에서 봅니다.`),
+      h("div.row.between", null, h("b", null, `Google Play 수수료 ${pct(d.play_fee_rate)}로 계산`),
+        // 수수료율은 모든 앱에 같이 걸려 회사 전체 화면에서만 바꾼다.
+        !sc.app && act("바꾸기", "ghost", () => feeSheet(d.play_fee_rate, redraw))),
+      sc.app && h("p", null, `${sc.app.name} 몫만 셉니다. 고정 비용은 회사 전체가 내는 것이라 넣지 않습니다. 순이익과 수수료율은 재무 전체에서 봅니다.`),
       h("p", null, "App Store 결제 수익은 Apple이 보고한 우리 몫입니다. Google Play는 판매 보고서에 우리 몫이 없어 위 수수료율로 셉니다."),
-      h("p", null, "광고는 AdMob 예상 수익입니다. 확정 지급액은 계정 전체 금액이라 앱별로 나눌 수 없어 쓰지 않습니다."),
-      h("p", null, `결제는 판매일, 광고는 번 날의 유럽중앙은행 고시 환율로 셉니다.${rate}`),
+      h("p", null, sc.app ? "광고는 AdMob 예상 수익입니다. 확정 지급액은 계정 전체 금액이라 앱별로 나눌 수 없어 쓰지 않습니다."
+        : "광고는 AdMob 예상 수익입니다. 어드민에 확정 지급액을 적은 달은 그 값을 씁니다."),
+      h("p", null, how + rate),
       s.unconverted > 0 && h("p.alert", null, `원으로 못 바꾼 결제가 ${s.unconverted}줄 있어 0으로 셌습니다.`),
       d.synced && h("p", null, `광고 ${when(d.synced.ads)}, 결제 ${when(d.synced.sales)}에 받았습니다.`)));
 }
 
-function revSeries(body, g, periods, pick) {
+function finSeriesView(body, g, periods, pick, sc) {
   const sum = periods.reduce((a, p) => a + Number(p.revenue_krw), 0);
   const bars = periods.map((p) => ({ title: grainTitle(g, p.start, false), short: grainTitle(g, p.start, true), sales: Number(p.proceeds_krw), ads: Number(p.ads_krw) }));
-  body.replaceChildren(panel(null,
+  const none = periods.every((p) => Number(p.revenue_usd) === 0 && Number(p.gross_krw) === 0 && Number(p.refund_krw) === 0);
+  fill(body, noRecord(sc, none), panel(null,
     h("div.row.between", null, h("h3", null, `최근 ${GRAINS[g].count}${GRAINS[g].unit} 수익`), h("b.sum", null, won(sum))),
-    stackChart(bars, "", `합계 ${won(sum)}`),
-    h("div.stack.periods", null, [...periods].reverse().map((p) => h("details.period", null,
-      h("summary", null, h("span.grow", null, grainTitle(g, p.start, false)), h("b", null, won(p.revenue_krw))),
-      h("div.stack-v.inner", null,
-        money("결제 수익", p.proceeds_krw, p.proceeds_usd, { color: SALES_COLOR }),
-        money("광고 수익", p.ads_krw, p.ads_usd, { color: ADS_COLOR }),
-        (p.gross_krw != 0 || p.refund_krw != 0) && h("small", null, `고객이 낸 금액 ${won(p.gross_krw)}, 환불 ${won(p.refund_krw)}, 매출 ${won(p.net_krw)}`),
-        g === "month" && act("이 달 손익표 보기", "ghost", () => pick(p.start))))))));
+    stackChart(bars, `합계 ${won(sum)}`),
+    h("div.stack.periods", null, [...periods].reverse().map((p) => {
+      // 고정 비용은 회사 전체의 달 단위에만 온다.
+      const fixed = p.fixed_krw == null ? null : Number(p.fixed_krw), profit = fixed == null ? 0 : Number(p.revenue_krw) - fixed;
+      return h("details.period", null,
+        h("summary", null, h("span.grow", null, grainTitle(g, p.start, false)), h("b", null, won(p.revenue_krw))),
+        h("div.stack-v.inner", null,
+          money("결제 수익", p.proceeds_krw, p.proceeds_usd, { color: SALES_COLOR }),
+          money("광고 수익", p.ads_krw, p.ads_usd, { color: ADS_COLOR }),
+          (p.gross_krw != 0 || p.refund_krw != 0) && h("small", null, `고객이 낸 금액 ${won(p.gross_krw)}, 환불 ${won(p.refund_krw)}, 매출 ${won(p.net_krw)}`),
+          fixed != null && money("고정 비용", -fixed, null, { color: "var(--alert)", signed: true }),
+          fixed != null && money("순이익", profit, null, { color: profit < 0 ? "var(--alert)" : "var(--ok)", signed: true }),
+          g === "month" && act("이 달 손익표 보기", "ghost", () => pick(p.start))));
+    }))));
 }
 
 // 광고. 고른 기간의 AdMob 수익, 요청, 일치율, 노출, 클릭을 앱과 플랫폼별로, 펼치면 광고 단위별로.
-const adTotal = (rows) => rows.reduce((t, r) => ({ usd: t.usd + Number(r.usd), krw: t.krw + Number(r.krw), requests: t.requests + Number(r.requests),
-  matched: t.matched + Number(r.matched), impressions: t.impressions + Number(r.impressions), clicks: t.clicks + Number(r.clicks) }),
-  { usd: 0, krw: 0, requests: 0, matched: 0, impressions: 0, clicks: 0 });
 const FORMAT = { BANNER: "배너", REWARDED: "보상형", REWARDED_INTERSTITIAL: "보상형 전면", INTERSTITIAL: "전면", APP_OPEN: "앱 열기", NATIVE: "네이티브" };
 
-function revAds(page) {
-  const body = h("div.stack-v");
+function finAds(page, sc) {
+  const st = sc.st, body = h("div.stack-v");
   const draw = () => {
-    page.replaceChildren(tabs(RANGES, revRange, (r) => { revRange = r; draw(); }), body);
-    const [a, b] = rangeBounds(revRange);
+    fill(page, tabs(RANGES, st.range, (r) => { st.range = r; draw(); }), body);
+    const [a, b] = rangeBounds(st.range);
     load(body, async () => {
-      const rows = (await api.dp.rpc("fin_ads_detail", { p_from: dayKey(a), p_to: dayKey(b) })).filter((r) => isMine(r.app));
+      const rows = (await api.dp.rpc("fin_ads_detail", { p_from: dayKey(a), p_to: dayKey(b) })).filter((r) => inScope(sc.app, r.app));
       const t = adTotal(rows), groups = new Map();
       for (const r of rows) { const k = `${r.app}|${r.platform}`; groups.set(k, [...(groups.get(k) || []), r]); }
       const list = [...groups.values()].map((v) => ({ rows: v.sort((x, y) => y.usd - x.usd || y.requests - x.requests), t: adTotal(v) }))
         .sort((x, y) => y.t.usd - x.t.usd || y.t.requests - x.t.requests);
-      body.replaceChildren(
+      fill(body,
+        noRecord(sc, !rows.length),
         panel(null, big("광고 수익", t.krw, t.usd, ADS_COLOR), stats(t)),
         !list.length && h("p.soft", null, "이 기간 광고 기록 없음"),
         list.map((g) => h("details.panel", null,
@@ -598,10 +668,6 @@ function revAds(page) {
 }
 
 // 결제. 고객이 낸 금액과 환불을 따로, 둘의 차인 매출, 수수료, 수익. 스토어별, 앱별, 상품별, 나라별.
-const saleTotal = (rows) => rows.reduce((t, r) => {
-  for (const k of ["gross_krw", "refund_krw", "net_krw", "fee_krw", "proceeds_krw", "gross_usd", "refund_usd", "net_usd", "proceeds_usd", "units", "refunds"]) t[k] += Number(r[k]) || 0;
-  return t;
-}, { gross_krw: 0, refund_krw: 0, net_krw: 0, fee_krw: 0, proceeds_krw: 0, gross_usd: 0, refund_usd: 0, net_usd: 0, proceeds_usd: 0, units: 0, refunds: 0 });
 const countText = (t) => (t.refunds > 0 ? `${num(t.units)}건, 환불 ${num(t.refunds)}건` : `${num(t.units)}건`);
 const saleLine = (t) => `고객 ${won(t.gross_krw)} · 환불 ${won(t.refund_krw)} · 매출 ${won(t.net_krw)} · ${countText(t)}`;
 const STORE = { app_store: "App Store", google_play: "Google Play" };
@@ -611,16 +677,17 @@ function groupBy(rows, key) {
   return [...m.entries()].map(([id, v]) => ({ id, rows: v, t: saleTotal(v) })).sort((a, b) => b.t.gross_krw - a.t.gross_krw || (a.id < b.id ? -1 : 1));
 }
 
-function revSales(page) {
-  const body = h("div.stack-v");
+function finSales(page, sc) {
+  const st = sc.st, body = h("div.stack-v");
   const draw = () => {
-    page.replaceChildren(tabs(RANGES, revRange, (r) => { revRange = r; draw(); }), body);
-    const [a, b] = rangeBounds(revRange);
+    fill(page, tabs(RANGES, st.range, (r) => { st.range = r; draw(); }), body);
+    const [a, b] = rangeBounds(st.range);
     load(body, async () => {
-      const rows = (await api.dp.rpc("fin_sales_detail", { p_from: dayKey(a), p_to: dayKey(b) })).filter((r) => isMine(r.app));
+      const rows = (await api.dp.rpc("fin_sales_detail", { p_from: dayKey(a), p_to: dayKey(b) })).filter((r) => inScope(sc.app, r.app));
       const t = saleTotal(rows), stores = groupBy(rows, (r) => r.store), apps = groupBy(rows, (r) => r.app);
       const unconverted = rows.filter((r) => r.unconverted).length;
-      body.replaceChildren(
+      fill(body,
+        noRecord(sc, !rows.length),
         panel(null, big("결제 수익", t.proceeds_krw, t.proceeds_usd, SALES_COLOR, countText(t), usd), h("hr"),
           money("고객이 낸 금액", t.gross_krw, t.gross_usd, { note: "환불 전" }),
           money("환불", -t.refund_krw, -t.refund_usd, { color: "var(--alert)", signed: true, note: t.refunds > 0 ? `${t.refunds}건` : null }),
@@ -629,8 +696,8 @@ function revSales(page) {
           money("스토어 수수료", -t.fee_krw, null, { color: "var(--soft)", signed: true }),
           money("결제 수익", t.proceeds_krw, t.proceeds_usd, { color: SALES_COLOR, note: "매출에서 수수료를 뺀 우리 몫" })),
         panel("스토어별", ["app_store", "google_play"].map((s) => {
-          const st = stores.find((x) => x.id === s)?.t || saleTotal([]);
-          return h("div", null, money(STORE[s], st.proceeds_krw, st.proceeds_usd, { color: SALES_COLOR }), h("small", null, saleLine(st)));
+          const x = stores.find((v) => v.id === s)?.t || saleTotal([]);
+          return h("div", null, money(STORE[s], x.proceeds_krw, x.proceeds_usd, { color: SALES_COLOR }), h("small", null, saleLine(x)));
         })),
         !apps.length && h("p.soft", null, "이 기간 결제 없음"),
         apps.map((g) => h("details.panel", null,
@@ -640,12 +707,162 @@ function revSales(page) {
             groupBy(p.rows, (r) => r.country).map((c) => h("div.row.country", null, h("b", null, c.id), h("small.grow", null, saleLine(c.t)), h("span", null, won(c.t.proceeds_krw)))))))),
         h("div.notes.stack-v", null,
           h("p", null, "금액은 세금을 뺀 상품 가격입니다. 판매일의 환율로 원과 달러로 바꿨습니다."),
-          h("p", null, "App Store 수익은 Apple이 보고한 우리 몫, Google Play 수익은 회사 앱 재무 탭에서 정한 수수료율로 뺀 값입니다."),
+          h("p", null, "App Store 수익은 Apple이 보고한 우리 몫, Google Play 수익은 재무 전체에서 정한 수수료율로 뺀 값입니다."),
           h("p", null, "판매 보고서는 6시간마다 받습니다. App Store는 하루, Google Play는 며칠 늦게 들어옵니다."),
           unconverted > 0 && h("p.alert", null, `원으로 못 바꾼 줄이 ${unconverted}개 있어 0으로 셌습니다.`)));
     });
   };
   draw();
+}
+
+// ---- 고정 비용 ----
+// 회사 앱 FixedCostsSheet, FixedCostForm, FixedCostDateForm과 같은 규칙이다. 상태와 안내 글은 fin.js에 있다.
+// 삭제는 잘못 넣은 줄을 지울 때만 쓴다. 그만 내는 것은 중지로 적어야 지난달 손익이 남는다.
+const saveCost = (p) => api.dp.rpc("fin_fixed_save", { p: costPayload(p) });
+/** 중지일을 적는다. null이면 중지를 거둔다. 나머지 칸은 그대로 다시 보낸다. */
+const setCostEnd = (c, day) => saveCost({ ...c, ended_on: day });
+
+function finCosts(page) {
+  const draw = () => load(page, async () => {
+    const d = await api.dp.rpc("fin_month", { p_month: dayKey(new Date(new Date().getFullYear(), new Date().getMonth(), 1)) });
+    const costs = d.fixed_all, today = dayKey();
+    const live = (c) => ["active", "stopping", "upcoming"].includes(costState(c, today));
+    const row = (c) => {
+      const s = costState(c, today), stopped = s === "stopped", span = costSpan(c, today);
+      const btns = [];
+      if (s === "active") btns.push(act("중지", "ghost", () => costDateSheet(c, "stop", draw)));
+      if (s === "stopping") btns.push(act("중지 취소", "ghost", async () => { await setCostEnd(c, null); toast("중지를 취소했습니다."); draw(); }));
+      // 이미 다시 시작한 줄이 위에 있으면 또 만들지 않게 단추를 뺀다.
+      if (stopped && !costs.some((x) => x.name === c.name && live(x))) btns.push(act("다시 시작", "ghost", () => costDateSheet(c, "restart", draw)));
+      return h("div.cost", null,
+        h("button.line", { type: "button", onclick: () => costForm(c, draw), title: "눌러서 수정" },
+          h("span.grow", null, h("b", { style: stopped ? { color: "var(--soft)" } : null }, c.name),
+            h("small", null, [costOriginal(c), c.bill_day != null ? `${c.bill_day}일 결제` : ""].filter(Boolean).join(" · ")),
+            span && h("small", { style: { color: s === "stopping" ? "var(--alert)" : s === "active" ? "var(--ok)" : "var(--soft)", fontWeight: 700 } }, span)),
+          h("b.amt", { style: { color: stopped ? "var(--soft)" : "var(--alert)" } }, `${won(c.krw_month)} · ${usd(c.usd_month)}`)),
+        h("div.row.between", null, h("div.row", null, btns),
+          act("삭제", "ghost", () => confirmSheet("고정 비용 삭제", `「${c.name}」 고정 비용을 삭제합니다. 지난달 손익에서도 빠집니다. 그만 내는 것이면 삭제 대신 중지를 써 주세요.`, "삭제", "danger", async () => {
+            await api.dp.rpc("fin_fixed_delete", { p_id: c.id }); toast("삭제했습니다."); draw();
+          }))));
+    };
+    const group = (title, rows) => rows.length > 0 && panel(title, h("div.stack-v", null, rows.map(row)));
+    fill(page,
+      h("div.row.end", null, act("고정 비용 추가", "", () => costForm(null, draw))),
+      group("내고 있는 비용", costs.filter(live)),
+      group("중지한 비용", costs.filter((c) => costState(c, today) === "stopped")),
+      group("일회성 비용", costs.filter((c) => costState(c, today) === "once")),
+      !costs.length && empty("등록한 고정 비용이 없습니다"),
+      panel("Google Play 수수료", h("div.row.between", null, h("b", null, pct(d.play_fee_rate)), act("바꾸기", "ghost", () => feeSheet(d.play_fee_rate, draw))),
+        h("small", null, "모든 앱의 Play 결제 수익에 같이 걸립니다.")),
+      h("div.notes.stack-v", null,
+        h("p", null, "중지해도 이미 낸 달의 손익은 그대로 남습니다. 삭제는 잘못 넣은 줄을 지울 때 씁니다. 삭제하면 지난달 손익에서도 빠집니다."),
+        h("p", null, "달러 비용은 결제일의 고시 환율로 원화 환산합니다. 오른쪽 금액은 한 달 치입니다. 매년 내는 것은 12로 나눠 싣습니다.")));
+  });
+  draw();
+}
+
+/** 날짜 입력. 값은 「yyyy-MM-dd」. */
+const dateInput = (value) => h("input", { type: "date", value: value || dayKey(), required: true });
+/** 고른 값만 표시를 바꾸는 단추 묶음. 다시 그리지 않아 다른 칸에 쓴 글이 남는다. */
+function seg(items, value, pick) {
+  const el = tabs(items, value, (v) => {
+    [...el.children].forEach((b, i) => b.setAttribute("aria-selected", String(items[i][0] === v)));
+    pick(v);
+  });
+  return el;
+}
+
+/** 고정 비용 한 줄을 더하거나 고친다. */
+function costForm(o, redraw) {
+  sheet(o ? "고정 비용 수정" : "고정 비용 추가", (close) => {
+    let currency = o?.currency || "USD", period = o?.period || "month";
+    // 전에 넣은 줄에는 시작일이 없다. 모르면 안 적은 채로 둘 수 있다.
+    let hasStart = o ? !!o.started_on : true;
+    const hasEnd = !!o?.ended_on;
+    const name = h("input", { value: o?.name || "", maxLength: 80 });
+    const amount = h("input", { inputMode: "decimal", value: o?.amount != null ? String(Number(o.amount)) : "", placeholder: "예: 12.99" });
+    const billDay = h("input", { type: "number", min: 1, max: 31, value: o?.bill_day ?? "", placeholder: "선택 입력" });
+    const note = h("input", { value: o?.note || "", maxLength: 200 });
+    const paidOn = dateInput(o?.paid_on), startedOn = dateInput(o?.started_on), endedOn = dateInput(o?.ended_on);
+    const noStart = h("small", null, "시작일이 없으면 지난 모든 달의 비용에 들어갑니다.");
+    const once = h("div.form", null, field("결제한 날", paidOn));
+    const repeat = h("div.form", null, field("결제일", billDay, "매달 며칠에 내는지. 1에서 31"),
+      h("div.field", null, h("span", null, "구독 시작일"), seg([[true, "날짜 정하기"], [false, "안 적기"]], hasStart, (v) => { hasStart = v; sync(); }), startedOn, noStart),
+      hasEnd && field("중지일", endedOn));
+    const sync = () => { once.hidden = period !== "once"; repeat.hidden = period === "once"; startedOn.hidden = !hasStart; noStart.hidden = hasStart; };
+    sync();
+    return h("div.form", null,
+      field("이름", name),
+      field("금액", amount),
+      h("div.field", null, h("span", null, "통화"), seg([["USD", "달러"], ["KRW", "원"]], currency, (v) => { currency = v; })),
+      h("div.field", null, h("span", null, "주기"), seg([["month", "매달"], ["year", "매년"], ["once", "일회성"]], period, (v) => { period = v; sync(); })),
+      once, repeat,
+      field("메모", note),
+      h("div.row.end", null, act("닫기", "ghost", close), act("저장", "", async () => {
+        const n = name.value.trim(), raw = amount.value.replace(/,/g, "").trim(), a = Number(raw);
+        if (!n) throw new Error("이름을 넣어 주세요.");
+        if (!raw || !Number.isFinite(a) || a < 0) throw new Error("금액을 숫자로 넣어 주세요.");
+        const isOnce = period === "once", bd = billDay.value.trim();
+        if (!isOnce && bd && !(Number.isInteger(Number(bd)) && Number(bd) >= 1 && Number(bd) <= 31)) throw new Error("결제일은 1에서 31입니다.");
+        const start = !isOnce && hasStart ? startedOn.value : null, end = !isOnce && hasEnd ? endedOn.value : null;
+        if ((isOnce && !paidOn.value) || (!isOnce && hasStart && !start) || (!isOnce && hasEnd && !end)) throw new Error("날짜를 넣어 주세요.");
+        if (start && end && end < start) throw new Error("중지일이 시작일보다 빠릅니다.");
+        await saveCost({ id: o?.id, name: n, amount: a, currency, period, bill_day: isOnce || !bd ? null : Number(bd), note: note.value.trim(),
+          paid_on: isOnce ? paidOn.value : null, started_on: start, ended_on: end });
+        toast("저장했습니다."); close(); redraw();
+      })));
+  });
+}
+
+/** 언제부터 중지하거나 다시 시작할지 고른다. */
+function costDateSheet(c, kind, redraw) {
+  const stop = kind === "stop";
+  sheet(stop ? "구독 중지" : "구독 다시 시작", (close) => {
+    const day = dateInput(dayKey()), guide = h("p");
+    const save = act("저장", "", async () => {
+      const key = day.value;
+      if (!key || costDateGuide(c, kind, key).bad) return;
+      if (stop) await setCostEnd(c, key);
+      else if (costSameMonth(c, key)) await setCostEnd(c, null);
+      // 옛 줄은 쉬기 전 기록으로 두고 같은 내용으로 새 줄을 만든다.
+      else await saveCost({ name: c.name, amount: Number(c.amount) || 0, currency: c.currency || "USD", period: c.period || "month", bill_day: c.bill_day, note: c.note, started_on: key });
+      toast("저장했습니다."); close(); redraw();
+    });
+    const sync = () => {
+      const g = day.value ? costDateGuide(c, kind, day.value) : { bad: true, text: "날짜를 넣어 주세요." };
+      guide.textContent = g.text; guide.className = g.bad ? "alert" : "soft"; save.disabled = g.bad;
+    };
+    day.addEventListener("input", sync); sync();
+    return h("div.form", null, h("h3", null, c.name), field(stop ? "중지일" : "새 시작일", day), guide,
+      h("p.notes", null, stop ? "이 장부에만 적습니다. 실제 구독은 그 서비스에서 직접 해지하셔야 합니다." : "이 장부에만 적습니다. 실제 구독은 그 서비스에서 직접 시작하셔야 합니다."),
+      h("div.row.end", null, act("닫기", "ghost", close), save));
+  });
+}
+
+/** Google Play 수수료율. 소규모 개발자 프로그램은 15%, 아니면 30%다. 바꾸면 모든 달의 Play 결제 수익이 다시 셈해진다. */
+function feeSheet(current, redraw) {
+  sheet("Play 수수료", (close) => {
+    let rate = Number(current) || 0.15;
+    return h("div.form", null,
+      h("div.field", null, h("span", null, "수수료율"), seg([[0.15, "15%"], [0.3, "30%"]], rate, (v) => { rate = v; })),
+      h("p.soft", null, "Play 판매 보고서에는 우리 몫이 없어 이 비율을 빼고 셉니다. 연 매출 100만 달러까지는 15%입니다."),
+      h("div.row.end", null, act("닫기", "ghost", close), act("저장", "", async () => {
+        await api.dp.rpc("fin_settings_save", { p_play_fee_rate: rate });
+        toast("저장했습니다."); close(); redraw();
+      })));
+  });
+}
+
+// ---- DogPuzzle ----
+// DogPuzzle 어드민(dogadm.koinoroom.com)을 그대로 띄운다. 로그인은 그 안에서 DogPuzzle 관리자 계정으로 따로 한다.
+// 프레임은 한 번만 만들고 메뉴를 오가는 동안 숨겨 둔다. 다시 넣으면 새로 열려 쓰던 화면이 사라진다.
+const DP_ADMIN = "https://dogadm.koinoroom.com/";
+let dpBox = null;
+function dogpuzzleBox() {
+  dpBox ??= h("div.view.v-dp", null,
+    head("DogPuzzle 어드민", h("a.btn.ghost", { href: DP_ADMIN, target: "_blank", rel: "noopener" }, "새 창으로 열기")),
+    h("iframe.frame", { src: DP_ADMIN, title: "DogPuzzle 어드민" }));
+  return dpBox;
 }
 
 // ---- 시작 ----
